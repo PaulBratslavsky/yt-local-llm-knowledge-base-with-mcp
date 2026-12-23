@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { createFileRoute, Link, useRouter } from '@tanstack/react-router';
+import { createFileRoute, Link } from '@tanstack/react-router';
 import { z } from 'zod';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -14,6 +14,7 @@ import {
 import {
   saveDigest,
   loadDigest,
+  regenerateDigest,
   type LoadDigestResult,
 } from '#/data/server-functions/digests';
 import type { StrapiDigest } from '#/lib/services/digests';
@@ -93,22 +94,34 @@ function DigestPage() {
 
   return (
     <DigestReport
-      digest={result.digest}
-      videos={result.videos}
+      // A new video set is a new report: reset its state rather than keep
+      // the previous selection's saved row and article (the state is only
+      // seeded from the loader on mount).
+      key={result.videos.map((v) => v.youtubeVideoId).join(',')}
+      initialDigest={result.digest}
+      initialVideos={result.videos}
       initialSavedDigest={result.savedDigest}
     />
   );
 }
 
 function DigestReport({
-  digest,
-  videos,
+  initialDigest,
+  initialVideos,
   initialSavedDigest,
 }: Readonly<{
-  digest: Digest;
-  videos: StrapiVideo[];
+  initialDigest: Digest;
+  initialVideos: StrapiVideo[];
   initialSavedDigest: StrapiDigest | null;
 }>) {
+  // Seeded from the loader; Regenerate replaces it in place with a fresh
+  // synthesis, which Save then upserts over the saved row.
+  const [digest, setDigest] = useState(initialDigest);
+  const [videos, setVideos] = useState(initialVideos);
+  const onRegenerated = (next: Digest, nextVideos: StrapiVideo[]) => {
+    setDigest(next);
+    setVideos(nextVideos);
+  };
   const sources: DigestSourceVideo[] = videos.map((v) => ({
     documentId: v.documentId,
     youtubeVideoId: v.youtubeVideoId,
@@ -160,6 +173,7 @@ function DigestReport({
               article={article}
               savedDigest={savedDigest}
               onSaved={setSavedDigest}
+              onRegenerated={onRegenerated}
             />
           )}
         </div>
@@ -225,7 +239,9 @@ function DigestStructuredView({
   article,
   savedDigest,
   onSaved,
+  onRegenerated,
 }: Readonly<{
+  onRegenerated: (digest: Digest, videos: StrapiVideo[]) => void;
   digest: Digest;
   sources: DigestSourceVideo[];
   videos: StrapiVideo[];
@@ -453,6 +469,7 @@ function DigestStructuredView({
         article={article}
         savedDigest={savedDigest}
         onSaved={onSaved}
+        onRegenerated={onRegenerated}
       />
     </>
   );
@@ -744,23 +761,25 @@ function ThemeBlock({
 
 // Actions: copy the digest as markdown, save to the Digest collection
 // (one row per unique video set, upserted by videoSetKey so re-saving the
-// same selection updates in place), or regenerate (re-invalidate the
-// loader — same URL, fresh call).
-function DigestActionBar({
+// same selection updates in place), or regenerate (a fresh synthesis that
+// bypasses the saved digest; nothing is written until Save).
+export function DigestActionBar({
   digest,
   videos,
   article,
   savedDigest,
   onSaved,
+  onRegenerated,
 }: Readonly<{
   digest: Digest;
   videos: StrapiVideo[];
   article: string | null;
   savedDigest: SavedDigestRef | null;
   onSaved: (saved: SavedDigestRef | null) => void;
+  onRegenerated: (digest: Digest, videos: StrapiVideo[]) => void;
 }>) {
-  const router = useRouter();
   const [copied, setCopied] = useState(false);
+  const [regenerating, setRegenerating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
 
@@ -801,8 +820,26 @@ function DigestActionBar({
     }
   };
 
-  const regenerate = () => {
-    router.invalidate();
+  const regenerate = async () => {
+    if (regenerating) return;
+    const ok = window.confirm(
+      savedDigest
+        ? 'Regenerate this digest? It re-runs the model (usually 5–15 seconds). The saved copy changes only if you save the new one.'
+        : 'Regenerate this digest? It re-runs the model (usually 5–15 seconds).',
+    );
+    if (!ok) return;
+    setRegenerating(true);
+    setSaveMsg(null);
+    const res = await settle(
+      regenerateDigest({ data: { videoIds: videos.map((v) => v.youtubeVideoId) } }),
+    );
+    setRegenerating(false);
+    if (res.status === 'ok') {
+      onRegenerated(res.digest, res.videos);
+      setSaveMsg(savedDigest ? 'Regenerated. Save to replace the saved digest.' : 'Regenerated.');
+    } else {
+      setSaveMsg(`Regenerate failed: ${res.error}`);
+    }
   };
 
   const saveLabel = saving
@@ -820,8 +857,8 @@ function DigestActionBar({
         <Button variant="outline" size="sm" onClick={save} disabled={saving}>
           {saveLabel}
         </Button>
-        <Button variant="outline" size="sm" onClick={regenerate}>
-          Regenerate
+        <Button variant="outline" size="sm" onClick={regenerate} disabled={regenerating}>
+          {regenerating ? 'Regenerating…' : 'Regenerate'}
         </Button>
         {saveMsg && (
           <span className="text-xs text-[var(--ink-muted)]">{saveMsg}</span>

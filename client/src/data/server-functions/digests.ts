@@ -177,6 +177,29 @@ export const loadDigest = createServerFn({ method: 'GET' })
     };
   });
 
+export type RegenerateDigestResult =
+  | { status: 'ok'; digest: Digest; videos: StrapiVideo[] }
+  | { status: 'error'; error: string };
+
+/** A fresh synthesis for the same video set, skipping the saved digest that
+ *  loadDigest returns first. Nothing is written: the caller shows it, and
+ *  Save upserts it over the saved row (same videoSetKey). Regenerate used to
+ *  re-run the loader, which returned the saved digest again — on a saved
+ *  digest the button did nothing. */
+export const regenerateDigest = createServerFn({ method: 'POST' })
+  .validator((data: z.input<typeof LoadDigestSchema>) =>
+    LoadDigestSchema.parse(data),
+  )
+  .handler(async ({ data }): Promise<RegenerateDigestResult> => {
+    const result = await generateDigestByIds(data.videoIds);
+    if (!result.success) return { status: 'error', error: result.error };
+    return {
+      status: 'ok',
+      digest: result.digest,
+      videos: result.videos.map((v) => stripVideoForClient(v)!),
+    };
+  });
+
 // =============================================================================
 // Lookup a saved digest by the youtubeVideoId set from the URL. Returns null
 // if there's no saved row yet. Used on the /digest page to detect cache-hits
