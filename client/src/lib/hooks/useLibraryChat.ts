@@ -54,6 +54,7 @@ export function isAbortError(err: unknown): boolean {
 }
 
 const STORAGE_KEY = 'ytkb:library-chat:v1';
+const EMPTY_PERSISTED: Persisted = { messages: [], isOpen: false };
 
 function loadPersisted(): Persisted {
   if (typeof window === 'undefined') return { messages: [], isOpen: false };
@@ -186,12 +187,29 @@ export async function streamAsk(
 }
 
 export function useLibraryChat() {
-  const [state, setState] = useState<Persisted>(() => loadPersisted());
+  // First render = the server's render (empty, closed), so hydration
+  // matches; the saved history is restored after mount. LibraryChat is in
+  // the root layout, so reading storage during that render mismatched on
+  // every page that had history.
+  const [state, setState] = useState<Persisted>(EMPTY_PERSISTED);
+  const [restored, setRestored] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    setState(loadPersisted());
+    setRestored(true);
+  }, []);
+
+  useEffect(() => {
+    // Not before the restore, or the empty first render overwrites the
+    // saved history. Not mid-answer: every token is a new state, and
+    // serializing the whole history per token is wasted work. The question
+    // is written while its answer is pending, and the answer when it
+    // finishes; a reload mid-answer marks it interrupted (loadPersisted).
+    if (!restored) return;
+    if (state.messages.some((m) => m.status === 'streaming')) return;
     savePersisted(state);
-  }, [state]);
+  }, [state, restored]);
 
   const mutation = useMutation<
     void,
