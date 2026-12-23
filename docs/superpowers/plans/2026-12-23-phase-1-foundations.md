@@ -107,4 +107,24 @@ bumped and pushed, after the owner's go-ahead.
   - Ruling: the card's colour bands (70/50/30 in VideoCard) stay in the
     component: they are display, not a score writer, and differ from the
     verdict bands on purpose — cost if wrong: two places to edit to retune.
+- Task 6: complete. Client 534 pass + 2 skip; lint, tsc, build clean.
+  `server-functions/videos.ts` (1,725 lines) split along its own section
+  banners into 8 files, re-exported from `videos.ts`; the routes
+  `learn.$videoId` (953 → 204), `digest` (937 → 88) and `feed` (704 → 408)
+  keep their loaders and the components that call `Route.use…`; the rest
+  moved to `components/{learn,digest,feed}/`. Checked as pure moves: no
+  body line lost or added (imports reflowed, `export` added).
+  - Ruling: components that read `Route.useLoaderData/useSearch`
+    (`LearnPage`, `SummaryView`, `DigestPage`, `FeedPage`, `FeedResults`)
+    stay in the route file — moving them would make the component import
+    its own route, a cycle — cost if wrong: feed.tsx stays at 408 lines.
+  - Ruling: found and fixed a phase-1 regression on the way (2ddf531): UI
+    imported label constants from services that now import the Ollama
+    gateway, shipping the `ollama` package to /feed, /search, /learn and
+    /video. The remaining path through server-function modules on /digest
+    predates phase 1 and is offered as a separate task — cost if wrong: a
+    68 KB chunk on /digest until then.
+  - Not verified in a browser: the app's `.env` points at the production
+    Strapi, and checks stay off production data. Build, typecheck and the
+    jsdom component tests cover the moves.
 

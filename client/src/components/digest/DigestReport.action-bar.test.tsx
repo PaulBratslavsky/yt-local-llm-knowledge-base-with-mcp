@@ -12,7 +12,7 @@ vi.mock('#/data/server-functions/digest', () => ({ generateDigestArticle: vi.fn(
 vi.mock('#/lib/services/digest-article', () => ({ generateAndSaveDigestArticle: vi.fn() }));
 vi.mock('#/components/DigestChat', () => ({ DigestChat: () => null }));
 
-import { DigestActionBar } from './digest';
+import { DigestActionBar } from './DigestReport';
 import type { Digest } from '#/lib/services/digest';
 import type { StrapiVideo } from '#/lib/services/videos';
 
