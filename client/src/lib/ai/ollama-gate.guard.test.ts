@@ -35,4 +35,14 @@ describe('Ollama calls', () => {
       .map((file) => relative(SRC, file));
     expect(offenders, 'files calling Ollama outside the gate').toEqual([]);
   });
+
+  // chat({ stream: false }) in @tanstack/ai 0.47 drops the run's error and
+  // resolves '' — use collectText(chat({...})) from lib/ai/ollama instead.
+  it('never use chat({ stream: false })', () => {
+    const offenders = sourceFiles(SRC)
+      .filter((file) => !file.startsWith(GATE_DIR))
+      .filter((file) => /stream:\s*false/.test(readFileSync(file, 'utf8')))
+      .map((file) => relative(SRC, file));
+    expect(offenders, 'files using stream: false').toEqual([]);
+  });
 });

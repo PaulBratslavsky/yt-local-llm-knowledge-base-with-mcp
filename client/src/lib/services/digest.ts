@@ -5,7 +5,7 @@
 //
 // Called from the server function layer (/digest route, MCP tool).
 import { chat } from '@tanstack/ai';
-import { ollamaCall } from '#/lib/ai/ollama';
+import { collectText, ollamaCall } from '#/lib/ai/ollama';
 import { z } from 'zod';
 import {
   type StrapiVideo,
@@ -473,13 +473,12 @@ export async function synthesizeDigestArticle(
     const out = (await withRetry(
       () =>
         ollamaCall(SUMMARY_MODEL, { lane: 'background' }, (adapter) =>
-        chat({
+        collectText(chat({
           adapter,
           messages: [
             { role: 'system', content: ARTICLE_SYSTEM },
             { role: 'user', content: userPrompt },
           ] as never,
-          stream: false,
           // Lives in modelOptions since @tanstack/ai 0.47 — provider-native
           // keys, not top-level chat options. `model` is required in the
           // object too: SUMMARY_MODEL is a dynamic (non-literal) string, so
@@ -488,7 +487,7 @@ export async function synthesizeDigestArticle(
           // ignores modelOptions.model at runtime and uses the model bound
           // to the adapter instead.
           modelOptions: { model: SUMMARY_MODEL, options: { temperature: 0.3 } },
-        })),
+        }))),
       {
         attempts: 2,
         onRetry: (err, attempt, delayMs) => {

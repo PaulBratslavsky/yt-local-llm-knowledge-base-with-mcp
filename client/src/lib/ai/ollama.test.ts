@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   classifyOllamaError,
+  collectText,
   createOllamaGate,
   OllamaCallError,
   withSignal,
@@ -200,5 +201,37 @@ describe('withSignal', () => {
     await wrapped('http://ollama/api/chat', { signal: clientOnly.signal });
     clientOnly.abort();
     expect(passed?.aborted).toBe(true);
+  });
+});
+
+describe('collectText', () => {
+  async function* events(list: Array<{ type: string } & Record<string, unknown>>) {
+    for (const e of list) yield e;
+  }
+
+  it('joins the text deltas of a finished run', async () => {
+    await expect(
+      collectText(
+        events([
+          { type: 'RUN_STARTED' },
+          { type: 'TEXT_MESSAGE_CONTENT', delta: 'po' },
+          { type: 'TEXT_MESSAGE_CONTENT', delta: 'ng' },
+          { type: 'RUN_FINISHED' },
+        ]),
+      ),
+    ).resolves.toBe('pong');
+  });
+
+  // @tanstack/ai 0.47's chat({ stream: false }) drops RUN_ERROR and
+  // resolves '' — an unreachable Ollama read as an empty answer.
+  it('throws the run error instead of returning what came before it', async () => {
+    const err = await collectText(
+      events([
+        { type: 'TEXT_MESSAGE_CONTENT', delta: 'partial' },
+        { type: 'RUN_ERROR', message: "model 'x' not found", error: { message: "model 'x' not found" } },
+      ]),
+    ).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(classifyOllamaError(err)).toBe('model-missing');
   });
 });

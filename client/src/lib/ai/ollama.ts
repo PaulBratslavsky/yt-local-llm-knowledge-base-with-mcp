@@ -324,3 +324,26 @@ export function ollamaStream<T, TModel extends string>(
     (signal) => make(ollamaChatAdapter(model, signal)),
   );
 }
+
+// The text of a chat run, from its event stream. Use this instead of
+// chat({ stream: false }): in @tanstack/ai 0.47 that collects text deltas
+// and ignores RUN_ERROR, so a failed call (Ollama down, model missing,
+// aborted) resolves '' and reads as an empty answer. This throws the run's
+// error, which ollamaCall then classifies.
+export async function collectText(
+  stream: AsyncIterable<{ type: string; delta?: unknown; message?: unknown; error?: unknown }>,
+): Promise<string> {
+  let text = '';
+  for await (const chunk of stream) {
+    if (chunk.type === 'TEXT_MESSAGE_CONTENT' && typeof chunk.delta === 'string') {
+      text += chunk.delta;
+    } else if (chunk.type === 'RUN_ERROR') {
+      const nested =
+        chunk.error && typeof chunk.error === 'object' && 'message' in chunk.error
+          ? String((chunk.error as { message: unknown }).message)
+          : '';
+      throw new Error(String(chunk.message ?? '') || nested || 'Ollama run failed');
+    }
+  }
+  return text;
+}

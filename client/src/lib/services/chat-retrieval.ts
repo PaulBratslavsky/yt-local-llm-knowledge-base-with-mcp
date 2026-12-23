@@ -8,7 +8,7 @@
 // their own retrieval shapes and stay out of this module.
 
 import { chat } from '@tanstack/ai';
-import { ollamaCall } from '#/lib/ai/ollama';
+import { collectText, ollamaCall } from '#/lib/ai/ollama';
 import {
   loadStoredIndex,
   searchBM25,
@@ -73,14 +73,13 @@ export async function rewriteQuery(
     const text = (await withRetry(
       () =>
         ollamaCall(CHAT_MODEL, { lane: 'interactive' }, (adapter) =>
-        chat({
+        collectText(chat({
           adapter,
           messages: [
             { role: 'system', content: rewriteSystem },
             { role: 'user', content: `Original question: ${trimmed}\n\nAlternative phrasings:` },
           ] as never,
-          stream: false,
-        })),
+        }))),
       { attempts: 2 },
     )) as string;
     const rewrites = text

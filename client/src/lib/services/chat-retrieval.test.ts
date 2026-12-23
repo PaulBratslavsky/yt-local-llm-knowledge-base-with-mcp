@@ -28,6 +28,13 @@ import type { StrapiVideo } from './videos';
 
 const mockedChat = vi.mocked(chat);
 
+// chat()'s event stream for a run that answers `text` (the services read it
+// with collectText, not chat({ stream: false })).
+async function* textRun(text: string) {
+  yield { type: 'TEXT_MESSAGE_CONTENT', delta: text };
+  yield { type: 'RUN_FINISHED' };
+}
+
 beforeEach(() => {
   mockedChat.mockReset();
 });
@@ -76,8 +83,8 @@ describe('rewriteQuery', () => {
   });
 
   it('returns original + parsed rewrites on success', async () => {
-    mockedChat.mockResolvedValueOnce(
-      'how does the MCP server work\nMCP server functionality\nwhat does MCP do',
+    mockedChat.mockReturnValueOnce(
+      textRun('how does the MCP server work\nMCP server functionality\nwhat does MCP do') as never,
     );
     const result = await rewriteQuery('vid', 'what is the MCP server');
     expect(result[0]).toBe('what is the MCP server');
@@ -89,8 +96,8 @@ describe('rewriteQuery', () => {
   });
 
   it('strips bullet/quote noise from the model output', async () => {
-    mockedChat.mockResolvedValueOnce(
-      '1. "how does the MCP server work"\n- MCP server functionality\n• what does MCP do',
+    mockedChat.mockReturnValueOnce(
+      textRun('1. "how does the MCP server work"\n- MCP server functionality\n• what does MCP do') as never,
     );
     const result = await rewriteQuery('vid', 'what is the MCP server');
     expect(result.slice(1)).toEqual([
@@ -124,8 +131,8 @@ describe('getChatEvidence', () => {
   });
 
   it('uses multi-query fusion when rewrites are returned', async () => {
-    mockedChat.mockResolvedValueOnce(
-      'workflow automation tools\nautomation drag drop nodes\neditorial flow nodes',
+    mockedChat.mockReturnValueOnce(
+      textRun('workflow automation tools\nautomation drag drop nodes\neditorial flow nodes') as never,
     );
     const index = makeIndex();
     const result = await getChatEvidence(index, 'tell me about workflows');

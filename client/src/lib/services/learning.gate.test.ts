@@ -61,7 +61,9 @@ describe('generation through the Ollama gate', () => {
   });
 
   it('runs every map call through the gate and stops at the first failed window', async () => {
-    vi.mocked(chat).mockRejectedValue(new TypeError('fetch failed'));
+    vi.mocked(chat).mockImplementation(() => {
+      throw new TypeError('fetch failed');
+    });
     const res = await buildSummaryDraft(makeInputs(), 'mapreduce');
     expect(res.success).toBe(false);
     // One window, tried twice (withRetry), and nothing after it.
@@ -74,5 +76,16 @@ describe('generation through the Ollama gate', () => {
     const res = await buildSummaryDraft(makeInputs(), 'single');
     expect(res.success).toBe(false);
     if (!res.success) expect(res.error).toMatch(/fetch failed/);
+  });
+
+  // chat({ stream: false }) used to turn a run error into '' — a map window
+  // with an unreachable model became an empty note and the job went on.
+  it('fails the job when Ollama reports a run error, instead of reading it as empty text', async () => {
+    vi.mocked(chat).mockImplementation((async function* () {
+      yield { type: 'RUN_ERROR', message: "model 'gemma4-kb:latest' not found" };
+    }) as never);
+    const res = await buildSummaryDraft(makeInputs(), 'mapreduce');
+    expect(res.success).toBe(false);
+    if (!res.success) expect(res.error).toMatch(/not found/);
   });
 });

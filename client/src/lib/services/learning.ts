@@ -39,7 +39,7 @@ import {
   signalInputForTranscript,
 } from '#/lib/services/content-signals';
 import { withRetry } from '#/lib/retry';
-import { ollamaCall } from '#/lib/ai/ollama';
+import { collectText, ollamaCall } from '#/lib/ai/ollama';
 import { mapPool } from '#/lib/ai/map-pool';
 import {
   MAP_CONCURRENCY,
@@ -623,14 +623,13 @@ async function generateSummaryMapReduce(
     const text = (await withRetry(
       () =>
         backgroundCall(SUMMARY_MODEL, (adapter) =>
-        chat({
+        collectText(chat({
           adapter,
           messages: [
             { role: 'system', content: mapSystem },
             { role: 'user', content: mapUser },
           ] as never,
-          stream: false,
-        })),
+        }))),
       {
         attempts: 2,
         onRetry: (err, attempt, delayMs) => {
@@ -1427,14 +1426,13 @@ export async function askAboutVideoService(
     const text = (await withRetry(
       () =>
         interactiveCall(CHAT_MODEL, (adapter) =>
-        chat({
+        collectText(chat({
           adapter,
           messages: [
             { role: 'system', content: system },
             ...messages,
           ] as never,
-          stream: false,
-        })),
+        }))),
       { attempts: 3 },
     )) as string;
     return { success: true, data: text };

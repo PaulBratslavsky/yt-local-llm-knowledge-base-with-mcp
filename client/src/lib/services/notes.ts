@@ -15,7 +15,7 @@
 // whatever the chat happened to surface.
 
 import { chat } from '@tanstack/ai';
-import { OLLAMA_TIMEOUTS, ollamaCall } from '#/lib/ai/ollama';
+import { OLLAMA_TIMEOUTS, collectText, ollamaCall } from '#/lib/ai/ollama';
 import { OLLAMA_MODEL } from '#/lib/env';
 import { withRetry } from '#/lib/retry';
 import { seg, strapiFetch, type StrapiQuery } from './strapi-client';
@@ -282,13 +282,12 @@ export async function summarizeConversationToNote(input: {
     const raw = (await withRetry(
       () =>
         ollamaCall(OLLAMA_MODEL, { lane: 'interactive', timeoutMs: OLLAMA_TIMEOUTS.job }, (adapter) =>
-        chat({
+        collectText(chat({
           adapter,
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userPrompt },
           ] as never,
-          stream: false,
           // Lives in modelOptions since @tanstack/ai 0.47 — provider-native
           // keys, not top-level chat options. `model` is required in the
           // object too: OLLAMA_MODEL is a dynamic (non-literal) string, so
@@ -297,7 +296,7 @@ export async function summarizeConversationToNote(input: {
           // ignores modelOptions.model at runtime and uses the model bound
           // to the adapter instead.
           modelOptions: { model: OLLAMA_MODEL, options: { temperature: 0.3 } },
-        })),
+        }))),
       { attempts: 2 },
     )) as string;
 

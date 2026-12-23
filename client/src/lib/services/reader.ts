@@ -11,7 +11,7 @@
 // terminology, the narrative arc.
 
 import { chat } from '@tanstack/ai';
-import { ollamaCall } from '#/lib/ai/ollama';
+import { collectText, ollamaCall } from '#/lib/ai/ollama';
 import { mapPool } from '#/lib/ai/map-pool';
 import {
   fetchTranscriptByVideoIdService,
@@ -166,13 +166,12 @@ async function generateSinglePass(
     const out = (await withRetry(
       () =>
         ollamaCall(MODEL, { lane: 'background' }, (adapter) =>
-        chat({
+        collectText(chat({
           adapter,
           messages: [
             { role: 'system', content: ARTICLE_SYSTEM },
             { role: 'user', content: userPrompt },
           ] as never,
-          stream: false,
           // Lives in modelOptions since @tanstack/ai 0.47 — provider-native
           // keys, not top-level chat options. `model` is required in the
           // object too: MODEL is a dynamic (non-literal) string, so the
@@ -181,7 +180,7 @@ async function generateSinglePass(
           // ignores modelOptions.model at runtime and uses the model bound
           // to the adapter instead.
           modelOptions: { model: MODEL, options: { temperature: 0.3 } },
-        })),
+        }))),
       {
         attempts: 2,
         onRetry: (err, attempt, delayMs) => {
@@ -233,13 +232,12 @@ async function generateMapReduce(
     const out = (await withRetry(
       () =>
         ollamaCall(MODEL, { lane: 'background' }, (adapter) =>
-        chat({
+        collectText(chat({
           adapter,
           messages: [
             { role: 'system', content: MAP_SYSTEM },
             { role: 'user', content: `Transcript window:\n${cleanChunkText}` },
           ] as never,
-          stream: false,
           // Lives in modelOptions since @tanstack/ai 0.47 — provider-native
           // keys, not top-level chat options. `model` is required in the
           // object too: MODEL is a dynamic (non-literal) string, so the
@@ -248,7 +246,7 @@ async function generateMapReduce(
           // ignores modelOptions.model at runtime and uses the model bound
           // to the adapter instead.
           modelOptions: { model: MODEL, options: { temperature: 0.3 } },
-        })),
+        }))),
       {
         attempts: 2,
         onRetry: (err, attempt, delayMs) => {
@@ -291,13 +289,12 @@ async function generateMapReduce(
     const out = (await withRetry(
       () =>
         ollamaCall(MODEL, { lane: 'background' }, (adapter) =>
-        chat({
+        collectText(chat({
           adapter,
           messages: [
             { role: 'system', content: REDUCE_SYSTEM },
             { role: 'user', content: reduceUser },
           ] as never,
-          stream: false,
           // Lives in modelOptions since @tanstack/ai 0.47 — provider-native
           // keys, not top-level chat options. `model` is required in the
           // object too: MODEL is a dynamic (non-literal) string, so the
@@ -306,7 +303,7 @@ async function generateMapReduce(
           // ignores modelOptions.model at runtime and uses the model bound
           // to the adapter instead.
           modelOptions: { model: MODEL, options: { temperature: 0.3 } },
-        })),
+        }))),
       {
         attempts: 2,
         onRetry: (err, attempt, delayMs) => {
