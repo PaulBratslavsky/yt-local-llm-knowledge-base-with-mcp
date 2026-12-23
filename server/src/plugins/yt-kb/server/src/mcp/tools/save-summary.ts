@@ -11,6 +11,11 @@
 // with no match at or above that score gets timeSec null. CLAUDE.md: never
 // trust a timecode a model produced.
 //
+// It nulls what the replaced summary produced — summaryEmbedding and the
+// value/final scores — so they read as missing, not current; the app's
+// /settings backfills rebuild them. It computes neither: embeddings and
+// score math live in the app, next to Ollama.
+//
 // This tool does not build Video.transcriptSegments, the app's contextual
 // index; the search tools use the transcript's index when it is missing.
 
@@ -84,7 +89,7 @@ type VideoForSummary = {
 export const saveSummaryTool: ToolDef<z.infer<typeof schema>> = {
   name: 'saveSummary',
   description:
-    'Persist an AI-generated summary (title, description, overview, sections, key takeaways, action steps) to an existing Video. Do not send section timecodes: this tool finds each section in the transcript itself. Use this after generating a summary with a frontier model so it shows up in the app UI alongside locally-generated ones.',
+    'Persist an AI-generated summary (title, description, overview, sections, key takeaways, action steps) to an existing Video. Do not send section timecodes: this tool finds each section in the transcript itself. Use this after generating a summary with a frontier model so it shows up in the app UI alongside locally-generated ones. It clears the video\'s summary embedding and scores, which described the previous summary; the app\'s Settings backfills rebuild them.',
   schema,
   execute: async (args, { strapi }) => {
     const video = await resolveByEitherId<VideoForSummary>(strapi, args.videoId, {
@@ -130,6 +135,16 @@ export const saveSummaryTool: ToolDef<z.infer<typeof schema>> = {
         keyTakeaways: args.keyTakeaways,
         sections,
         actionSteps: args.actionSteps,
+        // Derived from the summary being replaced. Kept, they would still
+        // look current (embedding staleness compares only model and
+        // version), so nulled: the app's /settings reports them missing and
+        // rebuilds them — the summary embedding from this summary, the value
+        // score from this verdict (and finalScore with it). Transcript-
+        // derived fields (signalScore, passageEmbeddings) are unaffected.
+        summaryEmbedding: null,
+        valueScore: null,
+        valueScoreSource: null,
+        finalScore: null,
       } as Record<string, unknown>,
     });
 

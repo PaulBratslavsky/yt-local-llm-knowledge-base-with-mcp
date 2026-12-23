@@ -87,6 +87,31 @@ describe('saveSummary', () => {
     expect(result.sectionsWithTimecode).toBe(0);
   });
 
+  it('clears the summary embedding and the scores the new summary makes stale', async () => {
+    // A row the app summarized earlier: its summary vector and value score
+    // describe the OLD summary. Left in place they look current — the
+    // staleness check compares only model and version — so Related videos
+    // and semantic search keep ranking by the old text, and finalScore
+    // disagrees with the new verdict. Nulled, /settings reports them missing
+    // and its backfills rebuild them (value score from the new verdict).
+    const { strapi, video } = fakeStrapi({
+      videoFindFirst: { documentId: 'v4', youtubeVideoId: 'm4Stale0001', transcript: null },
+    });
+    const args = saveSummaryTool.schema.parse({ ...base, videoId: 'm4Stale0001', sections: SECTIONS });
+    await saveSummaryTool.execute(args, { strapi });
+
+    const data = (video.update.mock.calls[0][0] as { data: Record<string, unknown> }).data;
+    expect(data).toMatchObject({
+      summaryEmbedding: null,
+      valueScore: null,
+      valueScoreSource: null,
+      finalScore: null,
+    });
+    // Transcript-derived data does not depend on the summary and is kept.
+    expect(data).not.toHaveProperty('signalScore');
+    expect(data).not.toHaveProperty('passageEmbeddings');
+  });
+
   it('drops a caller-supplied section timeSec at parse time', () => {
     const parsed = saveSummaryTool.schema.parse({ ...base, sections: [{ ...SECTIONS[0], timeSec: 5 }] });
     expect(parsed.sections[0]).not.toHaveProperty('timeSec');
