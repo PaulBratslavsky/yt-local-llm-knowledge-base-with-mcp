@@ -10,6 +10,7 @@ import {
   type ListNotesResult,
 } from '#/data/server-functions/notes';
 import type { StrapiNote } from '#/lib/services/notes';
+import { settle } from '#/lib/settle';
 
 type Props = {
   videoDocumentId: string;
@@ -85,7 +86,7 @@ export function NotesPane({
   const handleDelete = async (documentId: string) => {
     if (!window.confirm('Delete this note?')) return;
     setDeletingId(documentId);
-    const res = await deleteNote({ data: { documentId } });
+    const res = await settle(deleteNote({ data: { documentId } }));
     setDeletingId(null);
     if (res.status === 'ok') await load();
   };

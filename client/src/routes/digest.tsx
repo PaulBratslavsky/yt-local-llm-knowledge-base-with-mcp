@@ -23,6 +23,7 @@ import {
   type DigestSourceVideo,
 } from '#/lib/services/digest';
 import type { StrapiVideo } from '#/lib/services/videos';
+import { settle } from '#/lib/settle';
 
 // The digest is ephemeral — no DB row. URL encodes the selection as
 // `?videos=id1,id2,...`; the loader synthesizes the report on every visit.
@@ -778,13 +779,13 @@ function DigestActionBar({
   const save = async () => {
     setSaving(true);
     setSaveMsg(null);
-    const res = await saveDigest({
+    const res = await settle(saveDigest({
       data: {
         digest,
         youtubeVideoIds: videos.map((v) => v.youtubeVideoId),
         articleMarkdown: article ?? undefined,
       },
-    });
+    }));
     setSaving(false);
     if (res.status === 'ok') {
       setSaveMsg(res.created ? 'Saved.' : 'Updated saved digest.');

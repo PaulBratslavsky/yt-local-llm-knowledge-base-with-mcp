@@ -18,6 +18,7 @@ import { getChatResponseEvidence } from '#/data/server-functions/videos';
 import { summarizeToNote } from '#/data/server-functions/notes';
 import { listSkills, type Skill } from '#/lib/skills';
 import type { EvidenceCitation } from '#/lib/services/transcript';
+import { settle } from '#/lib/settle';
 
 export type ToolCallRecord = {
   /** Stream-provided unique id for this tool call. */
@@ -159,14 +160,14 @@ export function VideoChat({ videoId, onNoteCreated, className }: Readonly<Props>
     const payload = messages
       .filter((m) => m.content && m.content.trim().length > 0)
       .map((m) => ({ role: m.role, content: m.content }));
-    const res = await summarizeToNote({
+    const res = await settle(summarizeToNote({
       data: {
         videoIds: [videoId],
         messages: payload,
         source: 'chat',
         skillSlug: skillSlug ?? undefined,
       },
-    });
+    }));
     setSummarizing(false);
     if (res.status === 'ok') {
       setSummaryMsg('Saved to notes.');
