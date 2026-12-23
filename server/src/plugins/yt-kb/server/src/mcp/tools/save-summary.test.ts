@@ -112,6 +112,16 @@ describe('saveSummary', () => {
     expect(data).not.toHaveProperty('passageEmbeddings');
   });
 
+  it('clears the failure reason a previous app run left', async () => {
+    const { strapi, video } = fakeStrapi({
+      videoFindFirst: { documentId: 'v5', youtubeVideoId: 'm5Failed001', transcript: null },
+    });
+    const args = saveSummaryTool.schema.parse({ ...base, videoId: 'm5Failed001', sections: SECTIONS });
+    await saveSummaryTool.execute(args, { strapi });
+    const data = (video.update.mock.calls[0][0] as { data: Record<string, unknown> }).data;
+    expect(data).toMatchObject({ summaryStatus: 'generated', summaryError: null });
+  });
+
   it('drops a caller-supplied section timeSec at parse time', () => {
     const parsed = saveSummaryTool.schema.parse({ ...base, sections: [{ ...SECTIONS[0], timeSec: 5 }] });
     expect(parsed.sections[0]).not.toHaveProperty('timeSec');

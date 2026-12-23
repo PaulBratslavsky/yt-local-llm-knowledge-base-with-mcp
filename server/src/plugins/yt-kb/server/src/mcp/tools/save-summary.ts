@@ -124,6 +124,7 @@ export const saveSummaryTool: ToolDef<z.infer<typeof schema>> = {
       documentId: video.documentId,
       data: {
         summaryStatus: 'generated',
+        summaryError: null,
         summaryTitle: args.summaryTitle,
         summaryDescription: args.summaryDescription,
         summaryOverview: args.summaryOverview,

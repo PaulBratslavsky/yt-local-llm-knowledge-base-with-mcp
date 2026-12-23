@@ -80,6 +80,9 @@
       "required": true,
       "default": "pending"
     },
+    "summaryError": {
+      "type": "text"
+    },
     "summaryTitle": {
       "type": "string",
       "maxLength": 200

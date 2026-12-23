@@ -6,11 +6,7 @@
 import { z } from '@strapi/utils';
 import type { ToolDef } from '../registry';
 import { resolveByEitherId } from './video-access';
-import {
-  cosineSimilarity,
-  embeddingStatus,
-  type VideoWithEmbedding,
-} from '../utils/embeddings';
+import { cosineSimilarity, type VideoWithEmbedding } from '../utils/embeddings';
 
 const schema = z.object({
   videoId: z
@@ -45,7 +41,7 @@ type VideoRow = VideoWithEmbedding & {
 export const relatedVideosTool: ToolDef<z.infer<typeof schema>> = {
   name: 'relatedVideos',
   description:
-    'Find semantically similar videos in the library by cosine similarity over the per-video topical embedding. Returns youtubeVideoId + documentId + title + author + score for each neighbor. Target must have a current embedding — reindex it from the app\'s /settings page if it doesn\'t.',
+    'Find semantically similar videos in the library by cosine similarity over the per-video topical embedding. Returns youtubeVideoId + documentId + title + author + score for each neighbor. Only videos embedded with the same model and version as the target are compared. The target must have an embedding — make one from the app\'s /settings page if it doesn\'t.',
   schema,
   execute: async (
     { videoId, limit = 6, minScore = 0.5 },
@@ -56,13 +52,13 @@ export const relatedVideosTool: ToolDef<z.infer<typeof schema>> = {
     const target = await resolveByEitherId<VideoRow>(strapi, videoId);
     if (!target) return { error: `No video found for "${videoId}".` };
 
-    if (embeddingStatus(target) !== 'current') {
+    if (!Array.isArray(target.summaryEmbedding) || target.summaryEmbedding.length === 0) {
       return {
         error:
-          'Target video has no current embedding. Reindex it from the app\'s /settings page (embedding runs in the app, next to Ollama).',
+          'Target video has no embedding. Make one from the app\'s /settings page (embedding runs in the app, next to Ollama).',
       };
     }
-    const targetVec = target.summaryEmbedding as number[];
+    const targetVec = target.summaryEmbedding;
 
     // Project to what the scorer reads. Without this the query pulls every
     // generated row whole — transcriptSegments, readableArticle and
@@ -86,7 +82,11 @@ export const relatedVideosTool: ToolDef<z.infer<typeof schema>> = {
       .filter(
         (v) =>
           v.documentId !== target!.documentId &&
-          embeddingStatus(v) === 'current' &&
+          // Same vector space as the target: the same model and the same
+          // text-builder version made both. Not the host's env — a hosted
+          // Strapi doesn't know which model the app embeds with.
+          v.embeddingModel === target!.embeddingModel &&
+          v.embeddingVersion === target!.embeddingVersion &&
           Array.isArray(v.summaryEmbedding),
       )
       .map((v) => ({
