@@ -4,6 +4,7 @@ import {
   computeFinalScore,
   fetchTranscriptByVideoIdService,
   fetchVideoByVideoIdService,
+  fetchVideoByVideoIdForServerWithStatusService,
   linkVideoToTranscriptService,
   markSummaryFailedService,
   requestTranscriptFetchService,
@@ -40,6 +41,13 @@ import {
 } from '#/lib/services/content-signals';
 import { withRetry } from '#/lib/retry';
 import { collectText, ollamaCall } from '#/lib/ai/ollama';
+import {
+  failureFromOllama,
+  failureFromStrapi,
+  failureFromTranscript,
+  type GenerationFailure,
+  type GenerationResult,
+} from './generation-outcome';
 import { mapPool } from '#/lib/ai/map-pool';
 import {
   MAP_CONCURRENCY,
@@ -128,7 +136,7 @@ function isRetryableTranscriptFailure(err: unknown): boolean {
 async function fetchTranscriptThroughStrapi(
   videoId: string,
   force: boolean,
-): Promise<ServiceResult<StrapiTranscript>> {
+): Promise<GenerationResult<StrapiTranscript>> {
   const started = performance.now();
   logPhase(videoId, 'transcript → asking Strapi to fetch', { force });
 
@@ -159,7 +167,10 @@ async function fetchTranscriptThroughStrapi(
   } catch (err) {
     const cause = err instanceof Error ? err.message : 'unknown error';
     logPhase(videoId, 'transcript ✗ failed', { cause, took: ms(started) });
-    return { success: false, error: `Couldn't fetch transcript: ${cause}` };
+    const error = `Couldn't fetch transcript: ${cause}`;
+    return err instanceof TranscriptFetchFailure
+      ? failureFromTranscript(err.status, err.reason, error)
+      : { success: false, kind: 'transcript', error };
   }
 }
 
@@ -476,7 +487,7 @@ const SUMMARY_SYSTEM = [
 async function generateSummarySinglePass(
   transcript: TranscriptData,
   meta: VideoMeta,
-): Promise<ServiceResult<GeneratedSummary>> {
+): Promise<GenerationResult<GeneratedSummary>> {
   const displayTitle = meta.title ?? transcript.upstreamTitle;
   const started = performance.now();
   setGenerationStep(transcript.videoId, 'ai', 'single-pass');
@@ -559,7 +570,7 @@ async function generateSummarySinglePass(
       error: message,
       took: ms(started),
     });
-    return { success: false, error: message };
+    return failureFromOllama(err, 'Summary failed');
   }
 }
 
@@ -582,7 +593,7 @@ async function generateSummarySinglePass(
 async function generateSummaryMapReduce(
   transcript: TranscriptData,
   meta: VideoMeta,
-): Promise<ServiceResult<GeneratedSummary>> {
+): Promise<GenerationResult<GeneratedSummary>> {
   const runStart = performance.now();
   // Prefer segment-aware chunking so the map step's per-window timecodes
   // — echoed back by the reduce step into section `timeSec` values — are
@@ -663,7 +674,7 @@ async function generateSummaryMapReduce(
     logPhase(transcript.videoId, 'ai ✗ map step failed', {
       error: message,
     });
-    return { success: false, error: `Map step failed: ${message}` };
+    return failureFromOllama(err, 'Map step failed');
   }
 
   const reduceStart = performance.now();
@@ -737,7 +748,7 @@ async function generateSummaryMapReduce(
       error: message,
       took: ms(reduceStart),
     });
-    return { success: false, error: `Reduce step failed: ${message}` };
+    return failureFromOllama(err, 'Reduce step failed');
   }
 }
 
@@ -747,7 +758,7 @@ async function generateSummaryWithAI(
   transcript: TranscriptData,
   meta: VideoMeta,
   mode: GenerationMode = 'auto',
-): Promise<ServiceResult<GeneratedSummary>> {
+): Promise<GenerationResult<GeneratedSummary>> {
   const tokens = estimateTokens(transcript.transcript);
 
   if (mode === 'single') {
@@ -799,7 +810,7 @@ export type GenerationInputs = {
 export type ResolveOutcome =
   | { kind: 'ready'; inputs: GenerationInputs }
   | { kind: 'already-generated'; video: StrapiVideo }
-  | { kind: 'error'; error: string; video: StrapiVideo | null };
+  | { kind: 'error'; error: string; failure: GenerationFailure; video: StrapiVideo | null };
 
 /** Phase 1 — find the row, resolve or fetch its transcript, clean it.
  *
@@ -810,10 +821,23 @@ export async function resolveGenerationInputs(
   options: { forceRefetch?: boolean } = {},
 ): Promise<ResolveOutcome> {
   const runStart = performance.now();
-  const video = await fetchVideoByVideoIdService(videoId);
+  // The *WithStatus lookup, so an unreachable Strapi is reported as that
+  // and not as "row not found" (which a queue would read as "drop it").
+  const lookup = await fetchVideoByVideoIdForServerWithStatusService(videoId);
+  if (lookup.error) {
+    logPhase(videoId, '✗ aborted — could not read the video row', { error: lookup.error });
+    const failure: GenerationFailure = {
+      success: false,
+      kind: 'backend-unreachable',
+      error: lookup.error,
+    };
+    return { kind: 'error', error: failure.error, failure, video: null };
+  }
+  const video = lookup.video;
   if (!video) {
     logPhase(videoId, '✗ aborted — video row not found');
-    return { kind: 'error', error: 'Video row not found', video: null };
+    const failure: GenerationFailure = { success: false, kind: 'not-found', error: 'Video row not found' };
+    return { kind: 'error', error: failure.error, failure, video: null };
   }
   if (video.summaryStatus === 'generated') {
     logPhase(videoId, '↳ already generated, skipping');
@@ -870,7 +894,7 @@ export async function resolveGenerationInputs(
   const hasSegments = (transcriptRow?.rawSegments?.length ?? 0) > 0;
   const force = options.forceRefetch === true || transcriptRow !== null;
 
-  const loadTranscript = async (): Promise<ServiceResult<TranscriptData>> => {
+  const loadTranscript = async (): Promise<GenerationResult<TranscriptData> | ServiceResult<TranscriptData>> => {
     if (transcriptRow && hasSegments) return loadTranscriptFromStrapi(videoId, transcriptRow);
     const fetched = await fetchTranscriptThroughStrapi(videoId, force);
     if (!fetched.success) return fetched;
@@ -894,7 +918,11 @@ export async function resolveGenerationInputs(
       took: ms(runStart),
       error: transcriptResult.error,
     });
-    return { kind: 'error', error: transcriptResult.error, video };
+    const failure: GenerationFailure =
+      'kind' in transcriptResult
+        ? transcriptResult
+        : { success: false, kind: 'transcript', error: transcriptResult.error };
+    return { kind: 'error', error: failure.error, failure, video };
   }
 
   // Clean the transcript before any model sees it — strips fillers, stage
@@ -961,9 +989,9 @@ export async function buildSummaryDraft(
       transcript: TranscriptData,
       meta: VideoMeta,
       mode: GenerationMode,
-    ) => Promise<ServiceResult<GeneratedSummary>>;
+    ) => Promise<GenerationResult<GeneratedSummary>>;
   } = {},
-): Promise<ServiceResult<SummaryDraft>> {
+): Promise<GenerationResult<SummaryDraft>> {
   const summarize = deps.summarize ?? generateSummaryWithAI;
   const { video, raw: rawTranscript, cleaned: cleanedTranscript, prepared } = inputs;
   const videoId = video.youtubeVideoId;
@@ -1096,7 +1124,7 @@ export async function buildSummaryDraft(
 export async function persistSummaryDraft(
   video: StrapiVideo,
   draft: SummaryDraft,
-): Promise<ServiceResult<StrapiVideo>> {
+): Promise<GenerationResult<StrapiVideo>> {
   const videoId = video.youtubeVideoId;
   const { safe, transcriptSegments, finalSections, signalScores, signalScore, finalScore } =
     draft;
@@ -1139,7 +1167,7 @@ export async function persistSummaryDraft(
         error: marked.error,
       });
     }
-    return updated;
+    return failureFromStrapi(updated.status, updated.error);
   }
   logPhase(videoId, 'db ✓ saved');
 
@@ -1232,7 +1260,7 @@ export async function persistSummaryDraft(
 export async function generateVideoSummary(
   videoId: string,
   options: { forceRefetch?: boolean; mode?: GenerationMode } = {},
-): Promise<ServiceResult<StrapiVideo>> {
+): Promise<GenerationResult<StrapiVideo>> {
   const runStart = performance.now();
   logPhase(videoId, '▶ generation started', {
     forceRefetch: !!options.forceRefetch,
@@ -1253,7 +1281,7 @@ export async function generateVideoSummary(
       took: ms(runStart),
       error: resolved.error,
     });
-    return { success: false, error: resolved.error };
+    return resolved.failure;
   }
   if (resolved.kind === 'already-generated') {
     return { success: true, data: resolved.video };

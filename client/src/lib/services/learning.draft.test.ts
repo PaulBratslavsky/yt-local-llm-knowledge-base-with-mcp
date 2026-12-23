@@ -188,12 +188,13 @@ describe('buildSummaryDraft', () => {
   it('returns the AI failure unchanged rather than half-building a draft', async () => {
     const failing = vi.fn(async () => ({
       success: false as const,
+      kind: 'ollama-unreachable' as const,
       error: 'Ollama unreachable',
     }));
 
     const res = await buildSummaryDraft(makeInputs(), 'auto', { summarize: failing });
 
-    expect(res).toEqual({ success: false, error: 'Ollama unreachable' });
+    expect(res).toEqual({ success: false, kind: 'ollama-unreachable', error: 'Ollama unreachable' });
   });
 });
 

@@ -714,7 +714,9 @@ export type UpdateVideoSummaryInput = {
 
 export async function updateVideoSummaryService(
   input: UpdateVideoSummaryInput,
-): Promise<{ success: true; video: StrapiVideo } | { success: false; error: string }> {
+): Promise<
+  { success: true; video: StrapiVideo } | { success: false; error: string; status: number }
+> {
   const { documentId, ...rest } = input;
   const result = await strapiFetch<StrapiVideo>(
     'PUT',
@@ -729,7 +731,7 @@ export async function updateVideoSummaryService(
       },
     },
   );
-  if (!result.ok) return { success: false, error: result.error };
+  if (!result.ok) return { success: false, error: result.error, status: result.status };
   return { success: true, video: result.data };
 }
 

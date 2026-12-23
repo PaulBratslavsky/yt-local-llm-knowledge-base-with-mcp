@@ -25,7 +25,11 @@
 // the services layer — TypeScript matches structurally.
 type ServiceResult<T> =
   | { success: true; data: T }
-  | { success: false; error: string };
+  | { success: false; error: string; kind?: string };
+
+// The failure's kind as the run reported it (generation-outcome.ts), or
+// 'crashed' when the run threw instead of returning a failure.
+export type RecentFailureKind = string;
 
 export type GenerationStep = 'transcript' | 'ai' | 'saving';
 
@@ -41,12 +45,12 @@ export type GenerationLiveState =
       elapsedMs: number;
       detailElapsedMs: number;
     }
-  | { status: 'recently_failed'; error: string; ageMs: number };
+  | { status: 'recently_failed'; error: string; kind: RecentFailureKind | null; ageMs: number };
 
 export type EnsureResult =
   | { status: 'started' }
   | { status: 'already_running' }
-  | { status: 'recently_failed'; error: string }
+  | { status: 'recently_failed'; error: string; kind: RecentFailureKind | null }
   | { status: 'failed_to_start'; error: string };
 
 type Progress = {
@@ -56,7 +60,7 @@ type Progress = {
   detailAt: number;
 };
 
-type RecentFailure = { error: string; at: number };
+type RecentFailure = { error: string; kind: RecentFailureKind | null; at: number };
 
 type EnsureHooks = {
   // Fires after dedup checks pass and inflight is reserved, BEFORE the
@@ -74,9 +78,21 @@ type EnsureHooks = {
 
 const FAILURE_TTL_MS = 5 * 60 * 1000;
 
-const inflight = new Set<string>();
-const progress = new Map<string, Progress>();
-const recentFailures = new Map<string, RecentFailure>();
+// On globalThis, not module scope: in dev, Vite reloads a changed server
+// module with fresh module-level state while the old job is still running,
+// and the next trigger would start a second job for the same video.
+type Registry = {
+  inflight: Set<string>;
+  progress: Map<string, Progress>;
+  recentFailures: Map<string, RecentFailure>;
+};
+const REGISTRY_KEY = Symbol.for('yt-kb.generation-registry');
+const registry: Registry = ((globalThis as { [REGISTRY_KEY]?: Registry })[REGISTRY_KEY] ??= {
+  inflight: new Set(),
+  progress: new Map(),
+  recentFailures: new Map(),
+});
+const { inflight, progress, recentFailures } = registry;
 
 // Atomic check-and-add — no awaits between `inflight.has` and
 // `inflight.add` so two concurrent calls can never both pass the check.
@@ -92,7 +108,11 @@ export async function ensureGenerationRunning(
   }
   const failure = readRecentFailure(videoId);
   if (failure) {
-    return { status: 'recently_failed', error: failure };
+    return {
+      status: 'recently_failed',
+      error: failure,
+      kind: recentFailures.get(videoId)?.kind ?? null,
+    };
   }
   inflight.add(videoId);
 
@@ -123,7 +143,7 @@ async function runInBackground(
       // Known failure — `run()` already handled its own persistence
       // (e.g. markSummaryFailedService inside generateVideoSummary).
       // We only record the error for the UI's recent-failure window.
-      recentFailures.set(videoId, { error: result.error, at: Date.now() });
+      recentFailures.set(videoId, { error: result.error, kind: result.kind ?? null, at: Date.now() });
     }
   } catch (err) {
     // Uncaught throw — the run might not have reached its own
@@ -131,7 +151,7 @@ async function runInBackground(
     // state can be aligned (otherwise the row stays `pending` forever
     // and the UI polls indefinitely).
     const message = err instanceof Error ? err.message : 'Generation crashed';
-    recentFailures.set(videoId, { error: message, at: Date.now() });
+    recentFailures.set(videoId, { error: message, kind: 'crashed', at: Date.now() });
     if (hooks?.onTerminalThrow) {
       try {
         await hooks.onTerminalThrow(err);
@@ -198,6 +218,7 @@ export function getLiveState(videoId: string): GenerationLiveState {
     return {
       status: 'recently_failed',
       error: failure,
+      kind: entry?.kind ?? null,
       ageMs: entry ? Date.now() - entry.at : 0,
     };
   }

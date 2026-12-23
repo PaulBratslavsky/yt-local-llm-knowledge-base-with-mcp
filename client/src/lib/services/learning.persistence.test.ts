@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const services = vi.hoisted(() => ({
   fetchVideoByVideoIdService: vi.fn(),
+  fetchVideoByVideoIdForServerWithStatusService: vi.fn(),
   markSummaryFailedService: vi.fn(),
   updateVideoSummaryService: vi.fn(),
   linkVideoToTranscriptService: vi.fn(),
@@ -71,11 +72,12 @@ describe('persistSummaryDraft when the save fails', () => {
     services.updateVideoSummaryService.mockResolvedValue({
       success: false,
       error: 'Backend unreachable',
+      status: 0,
     });
 
     const res = await persistSummaryDraft(video, draft);
 
-    expect(res).toEqual({ success: false, error: 'Backend unreachable' });
+    expect(res).toEqual({ success: false, kind: 'backend-unreachable', error: 'Backend unreachable' });
     // The transcript and AI paths already did this. Without it the row
     // stays 'pending', the in-memory failure record expires after five
     // minutes, and the learn page polls a permanently-pending row.
@@ -133,7 +135,7 @@ const freshRow = {
 
 describe('resolveGenerationInputs and the transcript', () => {
   beforeEach(() => {
-    services.fetchVideoByVideoIdService.mockResolvedValue(video);
+    services.fetchVideoByVideoIdForServerWithStatusService.mockResolvedValue({ video: video, error: null });
     services.fetchTranscriptByVideoIdService.mockResolvedValue(null);
     services.requestTranscriptFetchService.mockResolvedValue({
       success: true,
@@ -212,7 +214,7 @@ describe('resolveGenerationInputs retries the transcript fetch only on network f
     // The run also asks YouTube oEmbed for metadata; keep it off the network.
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 404 })));
     vi.spyOn(console, 'log').mockImplementation(() => {});
-    services.fetchVideoByVideoIdService.mockResolvedValue(video);
+    services.fetchVideoByVideoIdForServerWithStatusService.mockResolvedValue({ video: video, error: null });
     services.fetchTranscriptByVideoIdService.mockResolvedValue(null);
   });
 

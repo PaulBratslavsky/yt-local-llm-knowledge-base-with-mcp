@@ -173,7 +173,7 @@ describe('ensureGenerationRunning', () => {
     await flushMicrotasks();
 
     const second = await ensureGenerationRunning(id, () => Promise.resolve(ok()));
-    expect(second).toEqual({ status: 'recently_failed', error: 'first failure' });
+    expect(second).toEqual({ status: 'recently_failed', error: 'first failure', kind: null });
 
     clearRecentFailure(id);
     const third = await ensureGenerationRunning(id, () => Promise.resolve(ok()));
@@ -300,5 +300,33 @@ describe('clearRecentFailure', () => {
 
     clearRecentFailure(id);
     expect(getLiveState(id).status).toBe('idle');
+  });
+});
+
+describe('failure kind', () => {
+  it('keeps the kind of a typed failure in the recent-failure record', async () => {
+    const id = ids();
+    await ensureGenerationRunning(id, async () => ({
+      success: false,
+      kind: 'ollama-unreachable',
+      error: 'Ollama down',
+    }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(getLiveState(id)).toMatchObject({
+      status: 'recently_failed',
+      error: 'Ollama down',
+      kind: 'ollama-unreachable',
+    });
+    clearRecentFailure(id);
+  });
+
+  it('records an uncaught throw as kind "crashed"', async () => {
+    const id = ids();
+    await ensureGenerationRunning(id, async () => {
+      throw new Error('boom');
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(getLiveState(id)).toMatchObject({ status: 'recently_failed', kind: 'crashed' });
+    clearRecentFailure(id);
   });
 });

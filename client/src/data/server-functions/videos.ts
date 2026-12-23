@@ -10,7 +10,6 @@ import {
   fetchVideoByVideoIdWithStatusService,
   fetchTranscriptByVideoIdService,
   listAllVideosForEmbeddingService,
-  markSummaryFailedService,
   markSummaryPendingService,
   searchTagsService,
   updateSectionTimecodeService,
@@ -79,6 +78,12 @@ import {
   ensureGenerationRunning,
   getLiveState,
 } from '#/lib/services/generation-state';
+import {
+  markVideoFailedHook,
+  nudgeSummaryJob,
+  startSummaryJob,
+  type NudgeResult,
+} from '#/lib/services/summary-jobs';
 import {
   extractCitationsWithEvidence,
   loadStoredIndex,
@@ -176,21 +181,8 @@ export type ShareVideoResult =
 // `markVideoFailedHook` — fires after an uncaught throw so the durable
 // Strapi row never gets stuck in `pending`. Three handlers (kickoff via
 // share, trigger, regenerate) share the same hook.
-async function markVideoFailedHook(videoId: string): Promise<void> {
-  try {
-    const row = await fetchVideoByVideoIdService(videoId);
-    if (row) await markSummaryFailedService(row.documentId);
-  } catch (err) {
-    console.error('[generation] mark-failed itself failed', { videoId, err });
-  }
-}
-
 function kickoffSummaryGeneration(videoId: string, mode?: GenerationMode) {
-  void ensureGenerationRunning(
-    videoId,
-    () => generateVideoSummary(videoId, { mode }),
-    { onTerminalThrow: () => markVideoFailedHook(videoId) },
-  );
+  void startSummaryJob(videoId, { mode });
 }
 
 export const shareVideo = createServerFn({ method: 'POST' })
@@ -243,10 +235,7 @@ export const shareVideo = createServerFn({ method: 'POST' })
 // Summary lifecycle — trigger + clear for retry
 // =============================================================================
 
-export type TriggerResult =
-  | { status: 'found'; video: StrapiVideo }
-  | { status: 'started' }
-  | { status: 'error'; error: string };
+export type TriggerResult = NudgeResult;
 
 const TriggerInputSchema = VideoIdSchema.extend({
   mode: GenerationModeSchema.optional(),
@@ -256,26 +245,10 @@ export const triggerSummaryGeneration = createServerFn({ method: 'POST' })
   .validator((data: z.input<typeof TriggerInputSchema>) =>
     TriggerInputSchema.parse(data),
   )
-  .handler(async ({ data }): Promise<TriggerResult> => {
-    const existing = await fetchVideoByVideoIdService(data.videoId);
-    if (existing && existing.summaryStatus === 'generated') {
-      clearRecentFailure(data.videoId);
-      return { status: 'found', video: stripVideoForClient(existing)! };
-    }
-
-    const result = await ensureGenerationRunning(
-      data.videoId,
-      () => generateVideoSummary(data.videoId, { mode: data.mode }),
-      { onTerminalThrow: () => markVideoFailedHook(data.videoId) },
-    );
-    if (result.status === 'recently_failed') {
-      return { status: 'error', error: result.error };
-    }
-    if (result.status === 'failed_to_start') {
-      return { status: 'error', error: result.error };
-    }
-    return { status: 'started' };
-  });
+  // Called by the /learn loader on every poll while the row is pending.
+  // No Strapi read: the loader just read the row, and the job reads it
+  // again itself if it has to start.
+  .handler(async ({ data }): Promise<TriggerResult> => nudgeSummaryJob(data.videoId, { mode: data.mode }));
 
 // Manually override a section's timecode — the escape hatch for AI drift
 // that BM25 grounding doesn't fix. Scoped to the single section so edits
