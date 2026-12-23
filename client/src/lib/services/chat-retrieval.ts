@@ -8,7 +8,7 @@
 // their own retrieval shapes and stay out of this module.
 
 import { chat } from '@tanstack/ai';
-import { createOllamaChat } from '@tanstack/ai-ollama';
+import { ollamaCall } from '#/lib/ai/ollama';
 import {
   loadStoredIndex,
   searchBM25,
@@ -18,7 +18,6 @@ import {
 } from '#/lib/services/transcript';
 import { withRetry } from '#/lib/retry';
 import {
-  OLLAMA_HOST,
   OLLAMA_CHAT_MODEL as CHAT_MODEL,
 } from '#/lib/env';
 import type { StrapiVideo } from '#/lib/services/videos';
@@ -34,7 +33,6 @@ const CHAT_TOP_K = 8;
 // 3-5 is the industry sweet spot.
 const REWRITE_COUNT = 4;
 
-const ollamaAdapterChat = createOllamaChat(CHAT_MODEL, OLLAMA_HOST);
 
 function logPhase(
   videoId: string,
@@ -74,14 +72,15 @@ export async function rewriteQuery(
   try {
     const text = (await withRetry(
       () =>
+        ollamaCall(CHAT_MODEL, { lane: 'interactive' }, (adapter) =>
         chat({
-          adapter: ollamaAdapterChat,
+          adapter,
           messages: [
             { role: 'system', content: rewriteSystem },
             { role: 'user', content: `Original question: ${trimmed}\n\nAlternative phrasings:` },
           ] as never,
           stream: false,
-        }),
+        })),
       { attempts: 2 },
     )) as string;
     const rewrites = text

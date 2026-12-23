@@ -39,7 +39,7 @@ import {
   signalInputForTranscript,
 } from '#/lib/services/content-signals';
 import { withRetry } from '#/lib/retry';
-import { OLLAMA_TIMEOUTS, ollamaChatAdapter, runOllama } from '#/lib/ai/ollama';
+import { ollamaCall } from '#/lib/ai/ollama';
 import { mapPool } from '#/lib/ai/map-pool';
 import {
   MAP_CONCURRENCY,
@@ -50,27 +50,13 @@ import {
 // TanStack AI Ollama adapters. Two separate adapters because SUMMARY_MODEL
 // and CHAT_MODEL can differ (you might want a bigger model for summaries
 // and a faster one for chat). Each one keeps its own HTTP client.
-// Every Ollama call goes through the gate (lib/ai/ollama.ts), one slot per
-// attempt: withRetry wraps these, so a retry waits its turn again instead of
-// holding a slot through the backoff. Generation is background work with
-// the job timeout; the per-video Q&A has someone waiting on it.
-function backgroundCall<T>(
-  model: string,
-  fn: (adapter: ReturnType<typeof ollamaChatAdapter>) => Promise<T>,
-): Promise<T> {
-  return runOllama({ lane: 'background', timeoutMs: OLLAMA_TIMEOUTS.job }, (signal) =>
-    fn(ollamaChatAdapter(model, signal)),
-  );
-}
-
-function interactiveCall<T>(
-  model: string,
-  fn: (adapter: ReturnType<typeof ollamaChatAdapter>) => Promise<T>,
-): Promise<T> {
-  return runOllama({ lane: 'interactive', timeoutMs: OLLAMA_TIMEOUTS.interactive }, (signal) =>
-    fn(ollamaChatAdapter(model, signal)),
-  );
-}
+// Every Ollama call goes through the gate (lib/ai/ollama.ts). Generation is
+// background work with the job timeout; the per-video Q&A has someone
+// waiting on it.
+const backgroundCall = <T>(model: string, fn: Parameters<typeof ollamaCall<T, string>>[2]) =>
+  ollamaCall(model, { lane: 'background' }, fn);
+const interactiveCall = <T>(model: string, fn: Parameters<typeof ollamaCall<T, string>>[2]) =>
+  ollamaCall(model, { lane: 'interactive' }, fn);
 
 type ServiceResult<T> = { success: true; data: T } | { success: false; error: string };
 

@@ -1,10 +1,10 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { chat, toServerSentEventsResponse } from '@tanstack/ai';
-import { createOllamaChat } from '@tanstack/ai-ollama';
+import { ollamaStream } from '#/lib/ai/ollama';
 import { fetchVideoByVideoIdForServerWithStatusService } from '#/lib/services/videos';
 import { prepareDigestChatPrompt } from '#/lib/services/learning';
 import { webSearchTool } from '#/lib/services/chat-tools';
-import { OLLAMA_HOST, OLLAMA_CHAT_MODEL as CHAT_MODEL } from '#/lib/env';
+import { OLLAMA_CHAT_MODEL as CHAT_MODEL } from '#/lib/env';
 
 // Streaming chat endpoint for the /digest page — cross-video chat against
 // N selected videos (2-5). Mirrors `/api/chat` in wire shape (AG-UI SSE,
@@ -132,16 +132,16 @@ export const Route = createFileRoute('/api/digest-chat')({
           },
         );
 
-        const adapter = createOllamaChat(CHAT_MODEL, OLLAMA_HOST);
         const messagesWithSystem: ModelMessage[] = [
           { role: 'system', content: system },
           ...expanded,
         ];
-        const stream = chat({
+        const stream = ollamaStream(CHAT_MODEL, { signal: request.signal }, (adapter) =>
+        chat({
           adapter,
           messages: messagesWithSystem as never,
           tools: [webSearchTool],
-        });
+        }));
 
         return toServerSentEventsResponse(stream);
       },

@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { chat, toServerSentEventsResponse } from '@tanstack/ai';
-import { createOllamaChat } from '@tanstack/ai-ollama';
+import { ollamaStream } from '#/lib/ai/ollama';
 import {
   fetchVideoByVideoIdWithStatusService,
   fetchTranscriptByVideoIdService,
@@ -8,7 +8,6 @@ import {
 import { cleanTranscript } from '#/lib/services/transcript';
 import { getSkill } from '#/lib/skills';
 import {
-  OLLAMA_HOST,
   OLLAMA_SYNTHESIS_MODEL as CHAT_MODEL,
 } from '#/lib/env';
 
@@ -192,8 +191,8 @@ export const Route = createFileRoute('/api/notes/compose')({
           `[${new Date().toISOString().slice(11, 23)}] [notes/compose ${body.videoId}/${skill.slug}${currentContent ? ' · refine' : ' · new'}] "${prompt.slice(0, 80)}${prompt.length > 80 ? '…' : ''}"`,
         );
 
-        const adapter = createOllamaChat(CHAT_MODEL, OLLAMA_HOST);
-        const stream = chat({
+        const stream = ollamaStream(CHAT_MODEL, { signal: request.signal }, (adapter) =>
+        chat({
           adapter,
           messages: [
             { role: 'system', content: skill.composerPrompt },
@@ -207,7 +206,7 @@ export const Route = createFileRoute('/api/notes/compose')({
           // ignores modelOptions.model at runtime and uses the model bound
           // to the adapter instead.
           modelOptions: { model: CHAT_MODEL, options: { temperature: 0.3 } },
-        });
+        }));
 
         return toServerSentEventsResponse(stream);
       },

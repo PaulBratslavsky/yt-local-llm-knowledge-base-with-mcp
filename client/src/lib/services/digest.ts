@@ -5,16 +5,15 @@
 //
 // Called from the server function layer (/digest route, MCP tool).
 import { chat } from '@tanstack/ai';
-import { createOllamaChat } from '@tanstack/ai-ollama';
+import { ollamaCall } from '#/lib/ai/ollama';
 import { z } from 'zod';
 import {
   type StrapiVideo,
 } from '#/lib/services/videos';
 import { withRetry } from '#/lib/retry';
-import { OLLAMA_HOST, OLLAMA_MODEL as SUMMARY_MODEL } from '#/lib/env';
+import { OLLAMA_MODEL as SUMMARY_MODEL } from '#/lib/env';
 import { resolveDigestVideos } from './digest-videos';
 
-const digestAdapter = createOllamaChat(SUMMARY_MODEL, OLLAMA_HOST);
 
 export const DIGEST_MAX_VIDEOS = 5;
 export const DIGEST_MIN_VIDEOS = 2;
@@ -334,8 +333,9 @@ export async function synthesizeDigest(
   try {
     const object = (await withRetry(
       () =>
+        ollamaCall(SUMMARY_MODEL, { lane: 'background' }, (adapter) =>
         chat({
-          adapter: digestAdapter,
+          adapter,
           messages: [
             { role: 'system', content: DIGEST_SYSTEM },
             { role: 'user', content: userPrompt },
@@ -349,7 +349,7 @@ export async function synthesizeDigest(
           // ignores modelOptions.model at runtime and uses the model bound
           // to the adapter instead.
           modelOptions: { model: SUMMARY_MODEL, options: { temperature: 0.3 } },
-        }),
+        })),
       {
         attempts: 2,
         onRetry: (err, attempt, delayMs) => {
@@ -472,8 +472,9 @@ export async function synthesizeDigestArticle(
   try {
     const out = (await withRetry(
       () =>
+        ollamaCall(SUMMARY_MODEL, { lane: 'background' }, (adapter) =>
         chat({
-          adapter: digestAdapter,
+          adapter,
           messages: [
             { role: 'system', content: ARTICLE_SYSTEM },
             { role: 'user', content: userPrompt },
@@ -487,7 +488,7 @@ export async function synthesizeDigestArticle(
           // ignores modelOptions.model at runtime and uses the model bound
           // to the adapter instead.
           modelOptions: { model: SUMMARY_MODEL, options: { temperature: 0.3 } },
-        }),
+        })),
       {
         attempts: 2,
         onRetry: (err, attempt, delayMs) => {

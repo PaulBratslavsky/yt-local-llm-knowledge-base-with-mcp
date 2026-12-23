@@ -285,3 +285,42 @@ export async function ollamaPost<T>(
   }
   return (await res.json()) as T;
 }
+
+// A chat-adapter call through the gate: one slot, the lane's default timeout
+// unless given, and an adapter bound to the call's signal. Callers that
+// retry wrap this (withRetry(() => ollamaCall(...))), so each attempt waits
+// its turn instead of holding a slot through the backoff.
+export function ollamaCall<T, TModel extends string>(
+  model: TModel,
+  opts: { lane: OllamaLane; timeoutMs?: number; signal?: AbortSignal },
+  fn: (adapter: OllamaTextAdapter<TModel>) => Promise<T>,
+): Promise<T> {
+  return runOllama(
+    {
+      lane: opts.lane,
+      timeoutMs:
+        opts.timeoutMs ??
+        (opts.lane === 'interactive' ? OLLAMA_TIMEOUTS.interactive : OLLAMA_TIMEOUTS.job),
+      signal: opts.signal,
+    },
+    (signal) => fn(ollamaChatAdapter(model, signal)),
+  );
+}
+
+// A streamed chat through the gate: the slot is held until the stream ends
+// or the consumer stops reading. Pass the request's signal so a closed tab
+// cancels the Ollama request too.
+export function ollamaStream<T, TModel extends string>(
+  model: TModel,
+  opts: { lane?: OllamaLane; timeoutMs?: number; signal?: AbortSignal },
+  make: (adapter: OllamaTextAdapter<TModel>) => AsyncIterable<T>,
+): AsyncIterable<T> {
+  return streamOllama(
+    {
+      lane: opts.lane ?? 'interactive',
+      timeoutMs: opts.timeoutMs ?? OLLAMA_TIMEOUTS.stream,
+      signal: opts.signal,
+    },
+    (signal) => make(ollamaChatAdapter(model, signal)),
+  );
+}

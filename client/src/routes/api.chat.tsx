@@ -1,11 +1,11 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { chat, toServerSentEventsResponse } from '@tanstack/ai';
-import { createOllamaChat } from '@tanstack/ai-ollama';
+import { ollamaStream } from '#/lib/ai/ollama';
 import { fetchVideoByVideoIdForServerWithStatusService } from '#/lib/services/videos';
 import { getSkill } from '#/lib/skills';
 import { prepareChatPrompt } from '#/lib/services/learning';
 import { webSearchTool } from '#/lib/services/chat-tools';
-import { OLLAMA_HOST, OLLAMA_CHAT_MODEL as CHAT_MODEL } from '#/lib/env';
+import { OLLAMA_CHAT_MODEL as CHAT_MODEL } from '#/lib/env';
 
 // Streaming chat endpoint (TanStack AI migration).
 //
@@ -165,8 +165,8 @@ export const Route = createFileRoute('/api/chat')({
           },
         );
 
-        const adapter = createOllamaChat(CHAT_MODEL, OLLAMA_HOST);
-        const stream = chat({
+        const stream = ollamaStream(CHAT_MODEL, { signal: request.signal }, (adapter) =>
+        chat({
           adapter,
           messages: expanded,
           systemPrompts: [system],
@@ -177,7 +177,7 @@ export const Route = createFileRoute('/api/chat')({
           // only renders TEXT_MESSAGE_CONTENT deltas — the model's
           // natural-language response after the tool runs shows through).
           tools: [webSearchTool],
-        });
+        }));
 
         return toServerSentEventsResponse(stream);
       },

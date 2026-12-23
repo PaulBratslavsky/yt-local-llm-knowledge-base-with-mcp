@@ -4,10 +4,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // background lane, with the job timeout, one slot per call.
 
 vi.mock('@tanstack/ai', () => ({ chat: vi.fn() }));
-vi.mock('#/lib/ai/ollama', async (importOriginal) => {
-  const real = await importOriginal<typeof import('#/lib/ai/ollama')>();
-  return { ...real, runOllama: vi.fn(real.runOllama) };
-});
 vi.mock('./videos', () => ({
   fetchVideoByVideoIdService: vi.fn(),
   markSummaryFailedService: vi.fn(),
@@ -19,7 +15,7 @@ vi.mock('./videos', () => ({
 }));
 
 import { chat } from '@tanstack/ai';
-import { OLLAMA_TIMEOUTS, runOllama } from '#/lib/ai/ollama';
+import { OLLAMA_TIMEOUTS, ollamaGate } from '#/lib/ai/ollama';
 import { buildSummaryDraft, type GenerationInputs } from './learning';
 import { prepareSegmentedTranscript } from './transcript';
 import { topicDurationSec, topicSegments } from './__fixtures__/ten-topics';
@@ -42,9 +38,13 @@ function makeInputs(): GenerationInputs {
   };
 }
 
+// Spy on the process-wide gate itself: whatever helper a service uses, a
+// call that reaches Ollama passes through gate.run.
+const gateRun = vi.spyOn(ollamaGate(), 'run');
+
 beforeEach(() => {
   vi.mocked(chat).mockReset();
-  vi.mocked(runOllama).mockClear();
+  gateRun.mockClear();
 });
 
 describe('generation through the Ollama gate', () => {
@@ -52,7 +52,7 @@ describe('generation through the Ollama gate', () => {
     vi.mocked(chat).mockRejectedValue(new Error('model said no'));
     const res = await buildSummaryDraft(makeInputs(), 'single');
     expect(res.success).toBe(false);
-    const calls = vi.mocked(runOllama).mock.calls;
+    const calls = gateRun.mock.calls;
     expect(calls.length).toBeGreaterThan(0);
     for (const [opts] of calls) {
       expect(opts.lane).toBe('background');
@@ -66,7 +66,7 @@ describe('generation through the Ollama gate', () => {
     expect(res.success).toBe(false);
     // One window, tried twice (withRetry), and nothing after it.
     expect(vi.mocked(chat).mock.calls.length).toBe(2);
-    expect(vi.mocked(runOllama).mock.calls.length).toBe(2);
+    expect(gateRun.mock.calls.length).toBe(2);
   });
 
   it('reports an unreachable Ollama in the failure message', async () => {

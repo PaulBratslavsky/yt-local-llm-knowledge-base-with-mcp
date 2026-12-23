@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { chat, toServerSentEventsResponse } from '@tanstack/ai';
-import { createOllamaChat } from '@tanstack/ai-ollama';
+import { ollamaStream } from '#/lib/ai/ollama';
 import {
   ASK_LIBRARY_SYSTEM,
   formatSeedForPrompt,
@@ -9,7 +9,7 @@ import {
 } from '#/lib/services/ask-library';
 import { buildLibraryTools } from '#/lib/services/library-tools';
 import { withPreludeFrame } from '#/lib/services/sse-compose';
-import { OLLAMA_HOST, OLLAMA_SYNTHESIS_MODEL as CHAT_MODEL } from '#/lib/env';
+import { OLLAMA_SYNTHESIS_MODEL as CHAT_MODEL } from '#/lib/env';
 
 // Streaming library-QA endpoint. Parallels /api/chat in shape:
 //   - AG-UI style SSE (TEXT_MESSAGE_CONTENT + [DONE])
@@ -127,7 +127,6 @@ export const Route = createFileRoute('/api/ask')({
           formatSeedForPrompt(passages),
         ].join('\n');
 
-        const adapter = createOllamaChat(CHAT_MODEL, OLLAMA_HOST);
         // Progressive retrieval: the model only sees #1 candidate's
         // passages up-front. The `load_passages` tool (built per-request
         // with the pool closed over) lets it expand to any of the 4
@@ -139,7 +138,8 @@ export const Route = createFileRoute('/api/ask')({
         // model never calls load_passages, the answer is grounded in
         // the single best source.
         const tools = buildLibraryTools({ pool: passages });
-        const stream = chat({
+        const stream = ollamaStream(CHAT_MODEL, { signal: request.signal }, (adapter) =>
+        chat({
           adapter,
           messages: [
             { role: 'system', content: ASK_LIBRARY_SYSTEM },
@@ -154,7 +154,7 @@ export const Route = createFileRoute('/api/ask')({
           // ignores modelOptions.model at runtime and uses the model bound
           // to the adapter instead.
           modelOptions: { model: CHAT_MODEL, options: { temperature: 0.4 } },
-        });
+        }));
 
         // Build a combined stream: one CITATIONS frame up front, then
         // the normal chat SSE stream. Both follow the AG-UI-ish shape

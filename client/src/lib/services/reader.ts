@@ -11,7 +11,8 @@
 // terminology, the narrative arc.
 
 import { chat } from '@tanstack/ai';
-import { createOllamaChat } from '@tanstack/ai-ollama';
+import { ollamaCall } from '#/lib/ai/ollama';
+import { mapPool } from '#/lib/ai/map-pool';
 import {
   fetchTranscriptByVideoIdService,
   fetchVideoByVideoIdService,
@@ -28,9 +29,8 @@ import {
 import { withRetry } from '#/lib/retry';
 import { seg, strapiFetch } from '#/lib/services/strapi-client';
 import { friendlyBackendError } from '#/lib/services/backend-errors';
-import { MAP_CONCURRENCY, OLLAMA_HOST, OLLAMA_MODEL as MODEL } from '#/lib/env';
+import { MAP_CONCURRENCY, OLLAMA_MODEL as MODEL } from '#/lib/env';
 
-const adapter = createOllamaChat(MODEL, OLLAMA_HOST);
 
 // Same cutover used for summary generation — above this, map-reduce kicks
 // in to keep per-section attention coherent on long videos.
@@ -165,6 +165,7 @@ async function generateSinglePass(
 
     const out = (await withRetry(
       () =>
+        ollamaCall(MODEL, { lane: 'background' }, (adapter) =>
         chat({
           adapter,
           messages: [
@@ -180,7 +181,7 @@ async function generateSinglePass(
           // ignores modelOptions.model at runtime and uses the model bound
           // to the adapter instead.
           modelOptions: { model: MODEL, options: { temperature: 0.3 } },
-        }),
+        })),
       {
         attempts: 2,
         onRetry: (err, attempt, delayMs) => {
@@ -222,10 +223,7 @@ async function generateMapReduce(
     concurrency: MAP_CONCURRENCY,
   });
 
-  const windowOutputs: string[] = new Array(chunks.length);
-
-  const processChunk = async (i: number): Promise<void> => {
-    const chunk = chunks[i];
+  const processChunk = async (chunk: (typeof chunks)[number], i: number): Promise<string> => {
     const start = performance.now();
     logPhase(transcript.videoId, `map chunk ${i + 1}/${chunks.length} → generating`);
     const cleanChunkText = chunk.text.replace(
@@ -234,6 +232,7 @@ async function generateMapReduce(
     );
     const out = (await withRetry(
       () =>
+        ollamaCall(MODEL, { lane: 'background' }, (adapter) =>
         chat({
           adapter,
           messages: [
@@ -249,7 +248,7 @@ async function generateMapReduce(
           // ignores modelOptions.model at runtime and uses the model bound
           // to the adapter instead.
           modelOptions: { model: MODEL, options: { temperature: 0.3 } },
-        }),
+        })),
       {
         attempts: 2,
         onRetry: (err, attempt, delayMs) => {
@@ -261,22 +260,16 @@ async function generateMapReduce(
         },
       },
     )) as string;
-    windowOutputs[i] = out;
     logPhase(transcript.videoId, `✓ map chunk ${i + 1}/${chunks.length}`, {
       took: ms(start),
     });
+    return out;
   };
 
-  let cursor = 0;
-  const workers = Array.from({ length: MAP_CONCURRENCY }, async () => {
-    while (true) {
-      const i = cursor++;
-      if (i >= chunks.length) return;
-      await processChunk(i);
-    }
-  });
+  // The first window that fails stops the rest (lib/ai/map-pool.ts).
+  let windowOutputs: string[];
   try {
-    await Promise.all(workers);
+    windowOutputs = await mapPool(chunks, MAP_CONCURRENCY, processChunk);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'map step failed';
     logPhase(transcript.videoId, '✗ map step failed', { error: message });
@@ -297,6 +290,7 @@ async function generateMapReduce(
 
     const out = (await withRetry(
       () =>
+        ollamaCall(MODEL, { lane: 'background' }, (adapter) =>
         chat({
           adapter,
           messages: [
@@ -312,7 +306,7 @@ async function generateMapReduce(
           // ignores modelOptions.model at runtime and uses the model bound
           // to the adapter instead.
           modelOptions: { model: MODEL, options: { temperature: 0.3 } },
-        }),
+        })),
       {
         attempts: 2,
         onRetry: (err, attempt, delayMs) => {

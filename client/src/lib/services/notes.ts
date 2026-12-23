@@ -15,8 +15,8 @@
 // whatever the chat happened to surface.
 
 import { chat } from '@tanstack/ai';
-import { createOllamaChat } from '@tanstack/ai-ollama';
-import { OLLAMA_HOST, OLLAMA_MODEL } from '#/lib/env';
+import { OLLAMA_TIMEOUTS, ollamaCall } from '#/lib/ai/ollama';
+import { OLLAMA_MODEL } from '#/lib/env';
 import { withRetry } from '#/lib/retry';
 import { seg, strapiFetch, type StrapiQuery } from './strapi-client';
 import {
@@ -136,7 +136,6 @@ export async function deleteNoteService(
 // Summarizer — chat conversation + full transcript → long-form markdown note
 // =============================================================================
 
-const summaryAdapter = createOllamaChat(OLLAMA_MODEL, OLLAMA_HOST);
 
 export type ConversationMessage = {
   role: 'user' | 'assistant';
@@ -282,8 +281,9 @@ export async function summarizeConversationToNote(input: {
   try {
     const raw = (await withRetry(
       () =>
+        ollamaCall(OLLAMA_MODEL, { lane: 'interactive', timeoutMs: OLLAMA_TIMEOUTS.job }, (adapter) =>
         chat({
-          adapter: summaryAdapter,
+          adapter,
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userPrompt },
@@ -297,7 +297,7 @@ export async function summarizeConversationToNote(input: {
           // ignores modelOptions.model at runtime and uses the model bound
           // to the adapter instead.
           modelOptions: { model: OLLAMA_MODEL, options: { temperature: 0.3 } },
-        }),
+        })),
       { attempts: 2 },
     )) as string;
 
