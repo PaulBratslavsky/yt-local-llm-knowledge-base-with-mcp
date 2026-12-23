@@ -58,3 +58,39 @@ bumped and pushed, after the owner's go-ahead.
 ## Ledger
 
 (One line per finished task: commits, tests run, rulings.)
+- Tasks 1–2: complete (375e547, 8055372, 98fc89b). Client 481 pass + 2 skip;
+  lint, tsc clean; live smoke against local Ollama (chat, embed, timeout →
+  `timeout`, unknown model → `model-missing`).
+  - Ruling: `chat({ stream: false })` drops RUN_ERROR in @tanstack/ai 0.47 and
+    resolves `''` (pre-existing bug found by the smoke) — fixed with
+    `collectText` and a guard, inside this task, because the gate's error
+    classification is useless if errors never surface.
+  - Ruling: interactive lane is served strictly first (no starvation cap) —
+    a person waiting beats a queue; revisit if the bulk-add queue stalls
+    behind long chats.
+- Task 3: complete (9d3e5cb). Client 519 pass + 2 skip; lint, tsc clean.
+  Generation fails with a `kind`; registry on `globalThis`; the `/learn`
+  poll nudges the job in memory (`summary-jobs.ts`) instead of reading the
+  full row from Strapi every 3 s.
+  - Ruling: `aborted` added to the failure kinds (the gate can report it) —
+    cost if wrong: one unused enum member.
+- Task 4: partly done (f051829 plugin, ebf288b app). Plugin 147 pass;
+  build, verify, typecheck clean. Client 523 pass + 2 skip.
+  - Ruling: the app writes `summaryError` through `putVideo`, which retries
+    without it on 400 "Invalid key summaryError", so marking a row failed
+    keeps working against Cloud on 0.1.3 — cost if wrong: one extra PUT per
+    failure until Cloud is on 0.2.0.
+  - Ruling: reading `summaryError` back (the `/learn` failed state, cards)
+    waits for Cloud on 0.2.0. Strapi 5.61 answers a GET whose `fields` names
+    an unknown attribute with 400 "Invalid key", and the detail read names
+    its fields, so adding it now would break `/learn` against Cloud — cost
+    if wrong: the reason shows only from memory (5 min) until then.
+  - Ruling: private derived blobs and the corpus route move out of 0.2.0
+    into their own release. `private: true` hides a field from REST output
+    and rejects it in `fields`/`populate` (checked in @strapi/utils 5.61);
+    writes still pass. The app reads `transcriptSegments` and the
+    embeddings over REST, so it must switch to a plugin route before the
+    blobs go private: two steps, deployed in order — cost if wrong: the
+    `yt-kb-site` token can still request the blobs until then.
+  - Ruling: no git tag yet — tag `strapi-plugin-yt-kb@0.2.0` on the commit
+    that is actually published.

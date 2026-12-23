@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0
+
+- New optional `summaryError` (text) on Video: why the last summary
+  generation failed. The app writes it with `summaryStatus: 'failed'`;
+  `yt_kb__save_summary` clears it. Adding a field needs no migration; Strapi
+  creates the column at boot.
+- `yt_kb__related_videos` compares a neighbour only when its
+  `embeddingModel` and `embeddingVersion` match the target's own. It used to
+  check both against the host's `OLLAMA_EMBEDDING_MODEL` /
+  `EMBEDDING_VERSION`, which a hosted Strapi doesn't set the way the app
+  does, so every vector could read as stale. The target now needs an
+  embedding, not one the host considers current.
+
 ## 0.1.3
 
 - `yt_kb__save_summary` now clears the video's `summaryEmbedding`,
