@@ -1,0 +1,287 @@
+// The one way the app calls Ollama.
+//
+// Every call — chat, structured output, embeddings, streams — goes through a
+// process-wide gate so the app never asks Ollama for more work than it runs
+// at once (`OLLAMA_NUM_PARALLEL`, the same number `start.sh` gives Ollama).
+// Before this, each service ran its own pool: generation's map step, the
+// embedder's 2 workers, the reindex loop's 3, chat on top. Nothing enforced
+// the sum, and nothing could time out: a hung Ollama left a video `pending`
+// forever.
+//
+// Rules:
+// - Slots are taken per call, never per job. A job that holds a slot while
+//   its map step asks for more would deadlock the gate.
+// - Two lanes. `interactive` (a person is waiting: chat, query rewrite,
+//   query embedding) is served before `background` (generation, reading
+//   mode, digests, backfills). Background work can wait behind a busy chat;
+//   that is the point.
+// - The timeout starts once the call holds a slot, so waiting in line never
+//   counts against it.
+// - The signal reaches the HTTP request: `ollamaChatAdapter` builds an
+//   `ollama` client whose `fetch` carries it. `@tanstack/ai`'s own
+//   `abortController` is only checked between stream chunks, so it can't
+//   stop a request that never answers.
+// - Errors are classified once, here (`OllamaCallError.kind`), so callers
+//   branch on a kind instead of matching strings.
+
+import { Ollama } from 'ollama';
+import { createOllamaChat, type OllamaTextAdapter } from '@tanstack/ai-ollama';
+import { OLLAMA_HOST, OLLAMA_PARALLEL } from '#/lib/env';
+
+export type OllamaLane = 'interactive' | 'background';
+
+export type OllamaErrorKind =
+  | 'unreachable'
+  | 'model-missing'
+  | 'timeout'
+  | 'aborted'
+  | 'other';
+
+export class OllamaCallError extends Error {
+  readonly kind: OllamaErrorKind;
+  constructor(kind: OllamaErrorKind, message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'OllamaCallError';
+    this.kind = kind;
+  }
+}
+
+// Upper bounds, not expectations. A summary of a long transcript on a laptop
+// can take minutes; these exist so a hung Ollama fails instead of hanging.
+export const OLLAMA_TIMEOUTS = {
+  embed: 60_000,
+  interactive: 120_000,
+  stream: 300_000,
+  job: 600_000,
+} as const;
+
+const UNREACHABLE = [
+  /fetch failed/i,
+  /econnrefused/i,
+  /econnreset/i,
+  /socket hang ?up/i,
+  /network ?error/i,
+  /failed to fetch/i,
+  /11434/,
+];
+const MODEL_MISSING = [
+  /model ['"]?[\w.:/-]+['"]? not found/i,
+  /model not found/i,
+  /pull the model/i,
+  /try pulling it/i,
+  /no such model/i,
+];
+
+export function classifyOllamaError(err: unknown): OllamaErrorKind {
+  if (err instanceof OllamaCallError) return err.kind;
+  const text = [
+    err instanceof Error ? err.message : String(err),
+    err instanceof Error && err.cause instanceof Error ? err.cause.message : '',
+    err instanceof Error && err.cause && typeof err.cause === 'object' && 'code' in err.cause
+      ? String((err.cause as { code: unknown }).code)
+      : '',
+  ].join(' ');
+  if (MODEL_MISSING.some((p) => p.test(text))) return 'model-missing';
+  if (UNREACHABLE.some((p) => p.test(text))) return 'unreachable';
+  return 'other';
+}
+
+export type OllamaCallOptions = {
+  lane: OllamaLane;
+  timeoutMs: number;
+  // The caller's own cancellation: a closed request, an aborted job.
+  signal?: AbortSignal;
+};
+
+type Waiter = {
+  lane: OllamaLane;
+  grant: () => void;
+};
+
+export type OllamaGate = {
+  run<T>(opts: OllamaCallOptions, fn: (signal: AbortSignal) => Promise<T>): Promise<T>;
+  stream<T>(
+    opts: OllamaCallOptions,
+    make: (signal: AbortSignal) => AsyncIterable<T> | Promise<AsyncIterable<T>>,
+  ): AsyncIterable<T>;
+  stats(): { running: number; waiting: number; limit: number };
+};
+
+export function createOllamaGate({ limit }: { limit: number }): OllamaGate {
+  let running = 0;
+  const waiting: Waiter[] = [];
+
+  function next(): void {
+    while (running < limit && waiting.length > 0) {
+      const i = waiting.findIndex((w) => w.lane === 'interactive');
+      const [w] = waiting.splice(i === -1 ? 0 : i, 1);
+      running += 1;
+      w.grant();
+    }
+  }
+
+  function release(): void {
+    running -= 1;
+    next();
+  }
+
+  // Resolves once the caller holds a slot; rejects (without taking one) if
+  // the caller's signal aborts first.
+  function acquire(lane: OllamaLane, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.reject(aborted(signal));
+    if (running < limit && waiting.length === 0) {
+      running += 1;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      const waiter: Waiter = {
+        lane,
+        grant: () => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        },
+      };
+      const onAbort = () => {
+        const i = waiting.indexOf(waiter);
+        if (i !== -1) waiting.splice(i, 1);
+        reject(aborted(signal));
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      waiting.push(waiter);
+      next();
+    });
+  }
+
+  function callSignal(opts: OllamaCallOptions): AbortSignal {
+    const timeout = AbortSignal.timeout(opts.timeoutMs);
+    return opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+  }
+
+  function toCallError(err: unknown, signal: AbortSignal, opts: OllamaCallOptions): OllamaCallError {
+    if (err instanceof OllamaCallError) return err;
+    if (signal.aborted) {
+      if (opts.signal?.aborted) return aborted(opts.signal, err);
+      return new OllamaCallError(
+        'timeout',
+        `Ollama did not answer within ${Math.round(opts.timeoutMs / 1000)}s`,
+        { cause: err },
+      );
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    return new OllamaCallError(classifyOllamaError(err), message, { cause: err });
+  }
+
+  return {
+    async run(opts, fn) {
+      await acquire(opts.lane, opts.signal);
+      const signal = callSignal(opts);
+      try {
+        return await fn(signal);
+      } catch (err) {
+        throw toCallError(err, signal, opts);
+      } finally {
+        release();
+      }
+    },
+
+    stream(opts, make) {
+      return {
+        async *[Symbol.asyncIterator]() {
+          await acquire(opts.lane, opts.signal);
+          const signal = callSignal(opts);
+          try {
+            yield* await make(signal);
+          } catch (err) {
+            throw toCallError(err, signal, opts);
+          } finally {
+            release();
+          }
+        },
+      };
+    },
+
+    stats() {
+      return { running, waiting: waiting.length, limit };
+    },
+  };
+}
+
+function aborted(signal?: AbortSignal, cause?: unknown): OllamaCallError {
+  const reason = signal?.reason instanceof Error ? signal.reason.message : 'aborted';
+  return new OllamaCallError('aborted', `Ollama call cancelled: ${reason}`, {
+    cause: cause ?? signal?.reason,
+  });
+}
+
+// A fetch that also aborts when `signal` does, keeping any signal the
+// caller (the ollama client) passed itself.
+export function withSignal(base: typeof fetch, signal: AbortSignal): typeof fetch {
+  return ((input: RequestInfo | URL, init?: RequestInit) => {
+    const own = init?.signal;
+    return base(input, {
+      ...init,
+      signal: own ? AbortSignal.any([own, signal]) : signal,
+    });
+  }) as typeof fetch;
+}
+
+// ---------------------------------------------------------------------------
+// The process-wide gate. On `globalThis` so a dev hot reload of this module
+// doesn't open a second gate beside calls still running in the first.
+
+const GATE_KEY = Symbol.for('yt-kb.ollama-gate');
+type GateHolder = { [GATE_KEY]?: OllamaGate };
+
+export function ollamaGate(): OllamaGate {
+  const holder = globalThis as GateHolder;
+  holder[GATE_KEY] ??= createOllamaGate({ limit: OLLAMA_PARALLEL });
+  return holder[GATE_KEY];
+}
+
+export function runOllama<T>(
+  opts: OllamaCallOptions,
+  fn: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  return ollamaGate().run(opts, fn);
+}
+
+export function streamOllama<T>(
+  opts: OllamaCallOptions,
+  make: (signal: AbortSignal) => AsyncIterable<T> | Promise<AsyncIterable<T>>,
+): AsyncIterable<T> {
+  return ollamaGate().stream(opts, make);
+}
+
+// A chat adapter whose HTTP requests carry `signal`. Cheap to build per call:
+// the ollama client is a thin wrapper around fetch.
+export function ollamaChatAdapter<TModel extends string>(
+  model: TModel,
+  signal: AbortSignal,
+): OllamaTextAdapter<TModel> {
+  const client = new Ollama({ host: OLLAMA_HOST, fetch: withSignal(fetch, signal) });
+  // createOllamaChat types its second argument as a host or config, but
+  // passes it to OllamaTextAdapter's constructor, which also takes a ready
+  // `ollama` client (the 'chat' in … branch). Going through the factory keeps
+  // the tests that stub `createOllamaChat` working.
+  return createOllamaChat(model, client as never);
+}
+
+// POST to Ollama's native API with the call's signal, throwing on a non-2xx
+// answer with Ollama's own error text (which names a missing model).
+export async function ollamaPost<T>(
+  path: string,
+  body: unknown,
+  signal: AbortSignal,
+): Promise<T> {
+  const res = await fetch(`${OLLAMA_HOST}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Ollama ${path} error ${res.status}: ${errText.slice(0, 200)}`);
+  }
+  return (await res.json()) as T;
+}

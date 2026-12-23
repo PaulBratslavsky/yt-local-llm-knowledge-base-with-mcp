@@ -1,5 +1,4 @@
 import { chat } from '@tanstack/ai';
-import { createOllamaChat } from '@tanstack/ai-ollama';
 import { z } from 'zod';
 import {
   computeFinalScore,
@@ -40,9 +39,10 @@ import {
   signalInputForTranscript,
 } from '#/lib/services/content-signals';
 import { withRetry } from '#/lib/retry';
+import { OLLAMA_TIMEOUTS, ollamaChatAdapter, runOllama } from '#/lib/ai/ollama';
+import { mapPool } from '#/lib/ai/map-pool';
 import {
   MAP_CONCURRENCY,
-  OLLAMA_HOST,
   OLLAMA_MODEL as SUMMARY_MODEL,
   OLLAMA_CHAT_MODEL as CHAT_MODEL,
 } from '#/lib/env';
@@ -50,8 +50,27 @@ import {
 // TanStack AI Ollama adapters. Two separate adapters because SUMMARY_MODEL
 // and CHAT_MODEL can differ (you might want a bigger model for summaries
 // and a faster one for chat). Each one keeps its own HTTP client.
-const ollamaAdapter = createOllamaChat(SUMMARY_MODEL, OLLAMA_HOST);
-const ollamaAdapterChat = createOllamaChat(CHAT_MODEL, OLLAMA_HOST);
+// Every Ollama call goes through the gate (lib/ai/ollama.ts), one slot per
+// attempt: withRetry wraps these, so a retry waits its turn again instead of
+// holding a slot through the backoff. Generation is background work with
+// the job timeout; the per-video Q&A has someone waiting on it.
+function backgroundCall<T>(
+  model: string,
+  fn: (adapter: ReturnType<typeof ollamaChatAdapter>) => Promise<T>,
+): Promise<T> {
+  return runOllama({ lane: 'background', timeoutMs: OLLAMA_TIMEOUTS.job }, (signal) =>
+    fn(ollamaChatAdapter(model, signal)),
+  );
+}
+
+function interactiveCall<T>(
+  model: string,
+  fn: (adapter: ReturnType<typeof ollamaChatAdapter>) => Promise<T>,
+): Promise<T> {
+  return runOllama({ lane: 'interactive', timeoutMs: OLLAMA_TIMEOUTS.interactive }, (signal) =>
+    fn(ollamaChatAdapter(model, signal)),
+  );
+}
 
 type ServiceResult<T> = { success: true; data: T } | { success: false; error: string };
 
@@ -512,8 +531,9 @@ async function generateSummarySinglePass(
     // hop (native Ollama client vs OpenAI-compat shim).
     const object = (await withRetry(
       () =>
+        backgroundCall(SUMMARY_MODEL, (adapter) =>
         chat({
-          adapter: ollamaAdapter,
+          adapter,
           messages: [{ role: 'user', content: userPrompt }],
           systemPrompts: [SUMMARY_SYSTEM],
           outputSchema: SummarySchema,
@@ -530,7 +550,7 @@ async function generateSummarySinglePass(
           // ignores modelOptions.model at runtime and uses the model bound
           // to the adapter instead.
           modelOptions: { model: SUMMARY_MODEL, options: { temperature: 0.3 } },
-        }),
+        })),
       {
         attempts: 2,
         onRetry: (err, attempt, delayMs) => {
@@ -592,45 +612,22 @@ async function generateSummaryMapReduce(
     concurrency: MAP_CONCURRENCY,
   });
 
-  // Worker-pool pattern: keep MAP_CONCURRENCY map calls in-flight at any
-  // time. Results are written by index into `partialNotes` so the reduce
-  // step always sees windows in chronological order regardless of finish
-  // order. If any chunk fails after retries, the promise rejects and the
-  // outer try/catch aborts the run — other in-flight chunks continue but
-  // their output is discarded.
-  const partialNotes: string[] = new Array(chunks.length);
+  // Up to MAP_CONCURRENCY windows at once (the gate caps the app-wide
+  // total). Notes come back in window order whatever order they finish in,
+  // so the reduce step reads them chronologically. The first window that
+  // fails after its retry stops the rest: no new window starts.
+  const mapSystem = [
+    'You read one window of a YouTube transcript and produce concise bullet notes on what was said.',
+    'Keep bullets factual, evidence-led, and specific — no marketing fluff.',
+    'Do not emit timecodes. Do not speculate beyond the window. Ignore anything not actually said.',
+  ].join('\n');
 
-  // Track aggregate progress across parallel workers. The UI label shows
-  // "map X/N done · K running" instead of a single chunk index — honest
-  // about parallelism, and the count actually advances even when only
-  // completions matter to the viewer.
-  let completedCount = 0;
-  let inFlightCount = 0;
-  const updateAggregateLabel = () => {
-    const runningHint =
-      inFlightCount > 0 ? ` · ${inFlightCount} running` : '';
-    setGenerationStep(
-      transcript.videoId,
-      'ai',
-      `map ${completedCount}/${chunks.length} done${runningHint}`,
-    );
-  };
-
-  const processChunk = async (i: number): Promise<void> => {
-    const chunk = chunks[i];
+  const mapChunk = async (chunk: (typeof chunks)[number], i: number): Promise<string> => {
     const mapStart = performance.now();
-    inFlightCount += 1;
-    updateAggregateLabel();
     logPhase(transcript.videoId, `ai → map chunk ${i + 1}/${chunks.length}`, {
       startSec: chunk.timeSec,
       chars: chunk.text.length,
     });
-
-    const mapSystem = [
-      'You read one window of a YouTube transcript and produce concise bullet notes on what was said.',
-      'Keep bullets factual, evidence-led, and specific — no marketing fluff.',
-      'Do not emit timecodes. Do not speculate beyond the window. Ignore anything not actually said.',
-    ].join('\n');
     const cleanChunkText = chunk.text.replace(
       /\[\d{1,2}:\d{2}(?::\d{2})?\]\s*/g,
       '',
@@ -639,14 +636,15 @@ async function generateSummaryMapReduce(
 
     const text = (await withRetry(
       () =>
+        backgroundCall(SUMMARY_MODEL, (adapter) =>
         chat({
-          adapter: ollamaAdapter,
+          adapter,
           messages: [
             { role: 'system', content: mapSystem },
             { role: 'user', content: mapUser },
           ] as never,
           stream: false,
-        }),
+        })),
       {
         attempts: 2,
         onRetry: (err, attempt, delayMs) => {
@@ -658,29 +656,23 @@ async function generateSummaryMapReduce(
         },
       },
     )) as string;
-    partialNotes[i] = `## Window ${i + 1} — starts at ~${formatTimecode(chunk.timeSec)}\n${text.trim()}`;
-    completedCount += 1;
-    inFlightCount -= 1;
-    updateAggregateLabel();
     logPhase(transcript.videoId, `ai ✓ map chunk ${i + 1}/${chunks.length}`, {
       took: ms(mapStart),
       outChars: text.length,
-      progress: `${completedCount}/${chunks.length}`,
     });
+    return `## Window ${i + 1} — starts at ~${formatTimecode(chunk.timeSec)}\n${text.trim()}`;
   };
 
-  // Shared cursor across worker promises. `cursor++` is atomic in JS's
-  // single-threaded event loop — no locking needed.
-  let cursor = 0;
-  const workers = Array.from({ length: MAP_CONCURRENCY }, async () => {
-    while (true) {
-      const i = cursor++;
-      if (i >= chunks.length) return;
-      await processChunk(i);
-    }
-  });
+  let partialNotes: string[];
   try {
-    await Promise.all(workers);
+    // The UI label shows "map X/N done · K running": honest about
+    // parallelism, and it advances as windows complete.
+    partialNotes = await mapPool(chunks, MAP_CONCURRENCY, mapChunk, {
+      onProgress: ({ done, inFlight, total }) => {
+        const runningHint = inFlight > 0 ? ` · ${inFlight} running` : '';
+        setGenerationStep(transcript.videoId, 'ai', `map ${done}/${total} done${runningHint}`);
+      },
+    });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'map step failed';
     logPhase(transcript.videoId, 'ai ✗ map step failed', {
@@ -716,8 +708,9 @@ async function generateSummaryMapReduce(
 
     const object = (await withRetry(
       () =>
+        backgroundCall(SUMMARY_MODEL, (adapter) =>
         chat({
-          adapter: ollamaAdapter,
+          adapter,
           messages: [
             { role: 'system', content: SUMMARY_SYSTEM },
             { role: 'user', content: reduceUser },
@@ -734,7 +727,7 @@ async function generateSummaryMapReduce(
           // ignores modelOptions.model at runtime and uses the model bound
           // to the adapter instead.
           modelOptions: { model: SUMMARY_MODEL, options: { temperature: 0.3 } },
-        }),
+        })),
       {
         attempts: 2,
         onRetry: (err, attempt, delayMs) => {
@@ -1447,14 +1440,15 @@ export async function askAboutVideoService(
     const system = buildChatSystemPrompt(video, retrieved);
     const text = (await withRetry(
       () =>
+        interactiveCall(CHAT_MODEL, (adapter) =>
         chat({
-          adapter: ollamaAdapterChat,
+          adapter,
           messages: [
             { role: 'system', content: system },
             ...messages,
           ] as never,
           stream: false,
-        }),
+        })),
       { attempts: 3 },
     )) as string;
     return { success: true, data: text };
@@ -1654,8 +1648,9 @@ export async function regenerateVerdictForVideo(
   try {
     const object = (await withRetry(
       () =>
+        backgroundCall(SUMMARY_MODEL, (adapter) =>
         chat({
-          adapter: ollamaAdapter,
+          adapter,
           messages: [
             { role: 'system', content: VERDICT_SYSTEM },
             { role: 'user', content: userPrompt },
@@ -1669,7 +1664,7 @@ export async function regenerateVerdictForVideo(
           // ignores modelOptions.model at runtime and uses the model bound
           // to the adapter instead.
           modelOptions: { model: SUMMARY_MODEL, options: { temperature: 0.3 } },
-        }),
+        })),
       {
         attempts: 2,
         onRetry: (err, attempt, delayMs) => {

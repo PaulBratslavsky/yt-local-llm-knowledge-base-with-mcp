@@ -17,6 +17,9 @@ set -e
 # --- defaults (can be overridden via environment) ---------------------------
 : "${OLLAMA_KEEP_ALIVE:=15m}"
 : "${OLLAMA_NUM_PARALLEL:=1}"
+# Exported so the app (yarn dev, below) reads the same value: its Ollama gate
+# (client/src/lib/ai/ollama.ts) runs at most this many calls at once.
+export OLLAMA_NUM_PARALLEL
 FORCE_RESTART_OLLAMA=0
 
 for arg in "$@"; do

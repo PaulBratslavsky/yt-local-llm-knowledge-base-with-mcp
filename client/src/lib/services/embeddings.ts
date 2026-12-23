@@ -19,11 +19,16 @@
 // reused verbatim.
 
 import {
-  OLLAMA_HOST,
   OLLAMA_EMBEDDING_MODEL,
   EMBEDDING_VERSION,
   PASSAGE_EMBEDDING_VERSION,
 } from '#/lib/env';
+import {
+  OLLAMA_TIMEOUTS,
+  ollamaGate,
+  ollamaPost,
+  runOllama,
+} from '#/lib/ai/ollama';
 import type { StrapiVideo } from './videos';
 import { chunkForPassages, type TimedTextSegment } from './transcript';
 
@@ -61,27 +66,28 @@ function applyPrefix(text: string, task: EmbedTask): string {
 export async function embedText(
   text: string,
   task: EmbedTask = 'document',
+  opts: { signal?: AbortSignal } = {},
 ): Promise<number[]> {
   const trimmed = text.trim();
   if (!trimmed) throw new Error('embedText: empty input');
   // Reserve some headroom for the prefix within the overall char cap.
   const body = applyPrefix(trimmed.slice(0, MAX_EMBED_CHARS - 32), task);
 
-  const res = await fetch(`${OLLAMA_HOST}/api/embeddings`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model: CURRENT_EMBEDDING_MODEL,
-      prompt: body,
-    }),
-  });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(
-      `Ollama embeddings error ${res.status}: ${errText.slice(0, 200)}`,
-    );
-  }
-  const json = (await res.json()) as { embedding?: number[] };
+  // A query embedding has someone waiting on it (search, ask, related);
+  // a document embedding is background indexing.
+  const json = await runOllama(
+    {
+      lane: task === 'query' ? 'interactive' : 'background',
+      timeoutMs: OLLAMA_TIMEOUTS.embed,
+      signal: opts.signal,
+    },
+    (signal) =>
+      ollamaPost<{ embedding?: number[] }>(
+        '/api/embeddings',
+        { model: CURRENT_EMBEDDING_MODEL, prompt: body },
+        signal,
+      ),
+  );
   if (!Array.isArray(json.embedding) || json.embedding.length === 0) {
     throw new Error('Ollama returned no embedding');
   }
@@ -290,21 +296,25 @@ export function passageStatus(
   return 'current';
 }
 
-// Concurrency-bounded batch embedder. Ollama serializes anyway, but capping
-// at 2 prevents flooding the client with in-flight fetches on long videos.
-async function embedBatch(
-  texts: string[],
-  concurrency = 2,
-): Promise<number[][]> {
+// Batch embedder. The Ollama gate bounds how many calls run at once across
+// the whole app; the worker count only avoids queueing hundreds of calls at
+// the gate, and the first failure stops the rest.
+async function embedBatch(texts: string[]): Promise<number[][]> {
   const out: number[][] = new Array(texts.length);
   let cursor = 0;
-  const workers = Array.from({ length: concurrency }, async () => {
-    while (true) {
+  let failed = false;
+  const workers = Array.from({ length: ollamaGate().stats().limit }, async () => {
+    while (!failed) {
       const i = cursor;
       cursor += 1;
       if (i >= texts.length) return;
-      // Passages are documents — queries will search against them.
-      out[i] = await embedText(texts[i], 'document');
+      try {
+        // Passages are documents — queries will search against them.
+        out[i] = await embedText(texts[i], 'document');
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
     }
   });
   await Promise.all(workers);
@@ -352,7 +362,6 @@ export async function computePassageIndex(input: {
   const context = buildPassageContext(input.video);
   const vectors = await embedBatch(
     chunks.map((c) => (context ? `${context}\n\n${c.text}` : c.text)),
-    2,
   );
   return {
     model: CURRENT_EMBEDDING_MODEL,

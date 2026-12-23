@@ -83,6 +83,15 @@ const MAP_CONCURRENCY = (() => {
   return Math.min(parsed, 4);
 })();
 
+// How many Ollama calls the app runs at once, across every caller (the
+// gate in lib/ai/ollama.ts). Same variable start.sh gives Ollama, so the two
+// agree; falls back to MAP_CONCURRENCY when it isn't set.
+const OLLAMA_PARALLEL = (() => {
+  const parsed = Number.parseInt(readEnv('OLLAMA_NUM_PARALLEL') ?? '', 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return MAP_CONCURRENCY;
+  return Math.min(parsed, 8);
+})();
+
 // The env fields startup validation looks at. A plain object rather than the
 // module's own consts so the rules can be tested without reloading the module
 // (validateOnce runs at import time and latches).
@@ -156,4 +165,5 @@ export {
   EMBEDDING_VERSION,
   PASSAGE_EMBEDDING_VERSION,
   MAP_CONCURRENCY,
+  OLLAMA_PARALLEL,
 };
