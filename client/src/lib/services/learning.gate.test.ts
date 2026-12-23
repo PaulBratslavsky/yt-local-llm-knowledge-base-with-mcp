@@ -11,7 +11,6 @@ vi.mock('./videos', () => ({
   createTranscriptService: vi.fn(),
   linkVideoToTranscriptService: vi.fn(),
   fetchTranscriptByVideoIdService: vi.fn(),
-  computeFinalScore: () => null,
 }));
 
 import { chat } from '@tanstack/ai';

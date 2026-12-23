@@ -94,3 +94,17 @@ bumped and pushed, after the owner's go-ahead.
     `yt-kb-site` token can still request the blobs until then.
   - Ruling: no git tag yet — tag `strapi-plugin-yt-kb@0.2.0` on the commit
     that is actually published.
+- Task 5: complete. Client 532 pass + 2 skip; lint, tsc clean.
+  `scores.ts` owns the verdict bands, the Content-score blend and
+  `scoresFromTranscript`; generation, the single recompute and the bulk
+  backfill all go through it (no more three inline copies). Named field
+  sets (`VIDEO_FIELD_SETS.ref` / `.embedding`) for regenerate, the
+  mark-failed hook and the embedding-status read.
+  - Ruling: `relatedVideos` keeps the full-row read for its target —
+    `rankRelatedVideos` queries BM25 with the target's whole search text,
+    so the embedding set isn't enough — cost if wrong: one heavier read per
+    Related card.
+  - Ruling: the card's colour bands (70/50/30 in VideoCard) stay in the
+    component: they are display, not a score writer, and differ from the
+    verdict bands on purpose — cost if wrong: two places to edit to retune.
+

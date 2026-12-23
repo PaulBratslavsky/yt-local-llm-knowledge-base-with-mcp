@@ -10,14 +10,14 @@ import {
   type RecentFailureKind,
 } from './generation-state';
 import { generateVideoSummary, type GenerationMode } from './learning';
-import { fetchVideoByVideoIdService, markSummaryFailedService } from './videos';
+import { fetchVideoFieldsByVideoIdService, markSummaryFailedService } from './videos';
 
 // Fires only when the run threw instead of returning a failure, so the
 // durable Strapi row never stays `pending`. A returned failure has already
 // marked the row itself.
 export async function markVideoFailedHook(videoId: string): Promise<void> {
   try {
-    const row = await fetchVideoByVideoIdService(videoId);
+    const row = await fetchVideoFieldsByVideoIdService(videoId, 'ref');
     if (row) await markSummaryFailedService(row.documentId, 'Generation crashed — see the app log.');
   } catch (err) {
     console.error('[generation] mark-failed itself failed', { videoId, err });

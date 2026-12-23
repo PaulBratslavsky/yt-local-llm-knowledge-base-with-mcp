@@ -68,58 +68,7 @@ export type SummaryStatus = 'pending' | 'generated' | 'failed';
 
 export type WatchVerdict = 'skip' | 'skim' | 'worth_it';
 
-// Threshold-based mapping for the numeric `valueScore`. New videos get
-// model-produced scores at generation time; this mapping only defines the
-// thresholds the verdict band falls into AND the backfill values for
-// pre-existing rows that have a verdict but no score yet.
-//
-// Tune-ability: change a number here, re-run the Settings backfill, every
-// row updates without touching the AI pipeline. The verdict↔score
-// thresholds let consumers query e.g. `valueScore >= 56` to filter to
-// "worth_it tier" without locking the meaning into the categorical.
-export const VERDICT_THRESHOLD = {
-  skip: { min: 0, max: 25, backfill: 20 },
-  skim: { min: 26, max: 55, backfill: 40 },
-  worth_it: { min: 56, max: 100, backfill: 70 },
-} as const;
-
-export function deriveVerdictFromScore(score: number): WatchVerdict {
-  if (score < 26) return 'skip';
-  if (score < 56) return 'skim';
-  return 'worth_it';
-}
-
-export function backfillScoreFromVerdict(verdict: WatchVerdict): number {
-  return VERDICT_THRESHOLD[verdict].backfill;
-}
-
-// Hybrid blend weights for `finalScore`. Programmatic dominant because
-// signalScore varies smoothly across the library; the LLM `valueScore`
-// adds contextual judgment (is this useful for someone who already
-// knows X) but clusters at mental anchor values. Tunable later — change
-// these and re-run the Settings backfill to update every row.
-export const FINAL_SCORE_WEIGHTS = {
-  signal: 0.6,
-  value: 0.4,
-} as const;
-
-// Compute the hybrid `finalScore` from the two component scores.
-// Fallbacks: if only one component exists, finalScore = that component
-// (unweighted — there's nothing to blend it with). Returns null only
-// when both components are null.
-export function computeFinalScore(
-  valueScore: number | null | undefined,
-  signalScore: number | null | undefined,
-): number | null {
-  const v = typeof valueScore === 'number' ? valueScore : null;
-  const s = typeof signalScore === 'number' ? signalScore : null;
-  if (v === null && s === null) return null;
-  if (v === null) return s;
-  if (s === null) return v;
-  return Math.round(
-    FINAL_SCORE_WEIGHTS.signal * s + FINAL_SCORE_WEIGHTS.value * v,
-  );
-}
+// Score maths (verdict bands, the Content-score blend) lives in scores.ts.
 
 export type StrapiVideo = {
   id: number;
@@ -521,6 +470,39 @@ export async function fetchVideoByVideoIdService(
   const result = await strapiFetch<StrapiVideo[]>('GET', '/api/yt-kb/videos', {
     query: {
       ...internalDetailQuery,
+      filters: { youtubeVideoId: { $eq: videoId } },
+      pagination: { pageSize: 1 },
+    },
+  });
+  return result.ok ? (result.data?.[0] ?? null) : null;
+}
+
+// Named field sets for internal reads that need only part of a row. Strapi
+// always returns documentId. Add a set here rather than reaching for the
+// full-row read above when a caller needs a few fields.
+export const VIDEO_FIELD_SETS = {
+  /** Does it exist, and is its summary done? */
+  ref: ['youtubeVideoId', 'summaryStatus'],
+  /** The topical vector and what made it — for embeddingStatus(). */
+  embedding: [
+    'youtubeVideoId', 'summaryStatus', 'summaryEmbedding',
+    'embeddingModel', 'embeddingVersion', 'embeddingGeneratedAt',
+  ],
+} as const satisfies Record<string, ReadonlyArray<keyof StrapiVideo>>;
+
+export type VideoFieldSet = keyof typeof VIDEO_FIELD_SETS;
+export type VideoFields<K extends VideoFieldSet> = Pick<
+  StrapiVideo,
+  'documentId' | (typeof VIDEO_FIELD_SETS)[K][number]
+>;
+
+export async function fetchVideoFieldsByVideoIdService<K extends VideoFieldSet>(
+  videoId: string,
+  set: K,
+): Promise<VideoFields<K> | null> {
+  const result = await strapiFetch<VideoFields<K>[]>('GET', '/api/yt-kb/videos', {
+    query: {
+      fields: [...VIDEO_FIELD_SETS[set]],
       filters: { youtubeVideoId: { $eq: videoId } },
       pagination: { pageSize: 1 },
     },

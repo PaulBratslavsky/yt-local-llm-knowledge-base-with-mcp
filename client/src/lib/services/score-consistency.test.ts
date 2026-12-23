@@ -5,7 +5,7 @@ import {
   signalInputForTranscript,
 } from './content-signals';
 import { cleanTranscript, prepareSegmentedTranscript } from './transcript';
-import { computeFinalScore, FINAL_SCORE_WEIGHTS } from './videos';
+import { computeFinalScore, FINAL_SCORE_WEIGHTS } from './scores';
 
 // YouTube auto-captions repeat the tail of one caption as the head of the
 // next, constantly. That is the input that made the writers disagree.

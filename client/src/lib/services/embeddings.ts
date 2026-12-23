@@ -159,7 +159,9 @@ export type VideoEmbeddingStatus =
   | 'stale'        // stored but model/version mismatch
   | 'current';     // stored and matches current env
 
-export function embeddingStatus(video: StrapiVideo): VideoEmbeddingStatus {
+export function embeddingStatus(
+  video: Pick<StrapiVideo, 'summaryEmbedding' | 'embeddingModel' | 'embeddingVersion'>,
+): VideoEmbeddingStatus {
   if (!video.summaryEmbedding || video.summaryEmbedding.length === 0) {
     return 'missing';
   }

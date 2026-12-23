@@ -27,8 +27,6 @@ vi.mock('./videos', () => ({
   createTranscriptService: vi.fn(),
   linkVideoToTranscriptService: vi.fn(),
   fetchTranscriptByVideoIdService: vi.fn(),
-  computeFinalScore: (value: number | null, signal: number | null) =>
-    value === null || signal === null ? null : Math.round(0.6 * signal + 0.4 * value),
 }));
 
 import { buildSummaryDraft, type GenerationInputs } from './learning';

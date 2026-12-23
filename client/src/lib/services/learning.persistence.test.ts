@@ -15,11 +15,7 @@ const services = vi.hoisted(() => ({
   requestTranscriptFetchService: vi.fn(),
 }));
 
-vi.mock('./videos', () => ({
-  ...services,
-  computeFinalScore: (v: number | null, s: number | null) =>
-    v === null || s === null ? null : Math.round(0.6 * s + 0.4 * v),
-}));
+vi.mock('./videos', () => services);
 
 import {
   persistSummaryDraft,

@@ -13,7 +13,7 @@ const services = vi.hoisted(() => ({
   requestTranscriptFetchService: vi.fn(),
 }));
 
-vi.mock('./videos', () => ({ ...services, computeFinalScore: () => null }));
+vi.mock('./videos', () => services);
 vi.mock('@tanstack/ai', () => ({ chat: vi.fn() }));
 
 import { chat } from '@tanstack/ai';

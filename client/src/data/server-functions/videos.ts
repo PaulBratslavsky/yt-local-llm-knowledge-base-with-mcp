@@ -1,12 +1,11 @@
 import { createServerFn } from '@tanstack/react-start';
 import { z } from 'zod';
 import {
-  backfillScoreFromVerdict,
-  computeFinalScore,
   createVideoService,
   fetchFeedService,
   fetchVideoByDocumentIdWithStatusService,
   fetchVideoByVideoIdService,
+  fetchVideoFieldsByVideoIdService,
   fetchVideoByVideoIdWithStatusService,
   fetchTranscriptByVideoIdService,
   listAllVideosForEmbeddingService,
@@ -27,10 +26,10 @@ import {
   updateVideoIndexService,
 } from '#/lib/services/videos';
 import {
-  aggregateSignalScore,
-  computeSignalScores,
-  signalInputForTranscript,
-} from '#/lib/services/content-signals';
+  backfillScoreFromVerdict,
+  computeFinalScore,
+  scoresFromTranscript,
+} from '#/lib/services/scores';
 import {
   CURRENT_INDEX_PARAMS,
   type BM25IndexParams,
@@ -301,7 +300,7 @@ export const regenerateSummary = createServerFn({ method: 'POST' })
     RegenerateInputSchema.parse(data),
   )
   .handler(async ({ data }): Promise<RegenerateResult> => {
-    const video = await fetchVideoByVideoIdService(data.videoId);
+    const video = await fetchVideoFieldsByVideoIdService(data.videoId, 'ref');
     if (!video) {
       return { status: 'error', error: 'Video not found' };
     }
@@ -465,7 +464,7 @@ export const getEmbeddingStatus = createServerFn({ method: 'GET' })
     VideoIdOnlySchema.parse(data),
   )
   .handler(async ({ data }): Promise<EmbeddingStatusResult> => {
-    const video = await fetchVideoByVideoIdService(data.videoId);
+    const video = await fetchVideoFieldsByVideoIdService(data.videoId, 'embedding');
     if (!video) return { status: 'error', error: 'Video not found' };
     return {
       status: embeddingStatus(video),
@@ -855,6 +854,8 @@ export const relatedVideos = createServerFn({ method: 'GET' })
     RelatedVideosSchema.parse(data),
   )
   .handler(async ({ data }): Promise<RelatedVideosResult> => {
+    // The full row: rankRelatedVideos queries BM25 with the target's whole
+    // search text (overview, takeaways, sections, tags), not just its vector.
     const target = await fetchVideoByVideoIdService(data.videoId);
     if (!target) return { status: 'error', error: 'Video not found' };
     if (embeddingStatus(target) !== 'current') {
@@ -1611,21 +1612,12 @@ export const regenerateVideoSignals = createServerFn({ method: 'POST' })
         error: 'No cached transcript yet — full Regenerate first.',
       };
     }
-    const durationSec =
-      (row.transcript as { durationSec?: number | null } | null | undefined)
-        ?.durationSec ?? null;
-    // Same helper generation uses. Cleaning the joined rawText here instead
-    // produced a different score for an unchanged video (issue #5).
-    const signalInput = signalInputForTranscript(rawText);
-    const scores = computeSignalScores({
+    // Same maths as generation (scores.ts); against the row's own valueScore.
+    const { signalScores: scores, signalScore: composite, finalScore } = scoresFromTranscript({
       rawText,
-      cleanedText: signalInput.cleanedText,
-      wordCount: signalInput.wordCount,
-      durationSec,
+      durationSec: row.transcript?.durationSec,
+      valueScore: row.valueScore,
     });
-    const composite = aggregateSignalScore(scores);
-    // Recompute hybrid finalScore against the row's existing valueScore.
-    const finalScore = computeFinalScore(row.valueScore, composite) ?? composite;
     const write = await updateVideoSignalScoresService({
       documentId: row.documentId,
       signalScores: scores,
@@ -1655,18 +1647,11 @@ export const backfillSignalScores = createServerFn({ method: 'POST' })
       process: async (row) => {
         const rawText = row.transcript?.rawText;
         if (!rawText) return 'skipped';
-        const durationSec =
-          (row.transcript as { durationSec?: number | null } | null | undefined)
-            ?.durationSec ?? null;
-        const signalInput = signalInputForTranscript(rawText);
-        const scores = computeSignalScores({
+        const { signalScores: scores, signalScore: composite, finalScore } = scoresFromTranscript({
           rawText,
-          cleanedText: signalInput.cleanedText,
-          wordCount: signalInput.wordCount,
-          durationSec,
+          durationSec: row.transcript?.durationSec,
+          valueScore: row.valueScore,
         });
-        const composite = aggregateSignalScore(scores);
-        const finalScore = computeFinalScore(row.valueScore, composite) ?? composite;
         const write = await updateVideoSignalScoresService({
           documentId: row.documentId,
           signalScores: scores,

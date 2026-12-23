@@ -1,7 +1,6 @@
 import { chat } from '@tanstack/ai';
 import { z } from 'zod';
 import {
-  computeFinalScore,
   fetchTranscriptByVideoIdService,
   fetchVideoByVideoIdService,
   fetchVideoByVideoIdForServerWithStatusService,
@@ -34,11 +33,8 @@ import {
   setStep as setGenerationStep,
   type GenerationStep,
 } from '#/lib/services/generation-state';
-import {
-  aggregateSignalScore,
-  computeSignalScores,
-  signalInputForTranscript,
-} from '#/lib/services/content-signals';
+import { scoresFromTranscript } from '#/lib/services/scores';
+import type { SignalScores } from '#/lib/services/content-signals';
 import { withRetry } from '#/lib/retry';
 import { collectText, ollamaCall } from '#/lib/ai/ollama';
 import {
@@ -970,7 +966,7 @@ export type SummaryDraft = {
   safe: ReturnType<typeof sanitizeSummary>;
   transcriptSegments: StoredTranscriptIndex;
   finalSections: Array<{ heading: string; body: string; timeSec?: number }>;
-  signalScores: ReturnType<typeof computeSignalScores>;
+  signalScores: SignalScores;
   signalScore: number;
   finalScore: number;
 };
@@ -1093,22 +1089,13 @@ export async function buildSummaryDraft(
   // in <100ms over the cleaned transcript. Stored alongside the LLM's
   // valueScore for hybrid ranking. See content-signals.ts for the
   // per-signal methodology.
-  // Through the shared helper so generation, the single recompute and the
-  // backfill cannot drift apart — see signalInputForTranscript.
-  const signalInput = signalInputForTranscript(rawTranscript.transcript);
-  const signalScores = computeSignalScores({
+  // Through scores.ts, like the single recompute and the backfill, so the
+  // three cannot drift apart.
+  const { signalScores, signalScore, finalScore } = scoresFromTranscript({
     rawText: rawTranscript.transcript,
-    cleanedText: signalInput.cleanedText,
-    wordCount: signalInput.wordCount,
     durationSec: rawTranscript.durationSec,
+    valueScore: safe.valueScore,
   });
-  const signalScore = aggregateSignalScore(signalScores);
-  // Hybrid score — both component scores are present in this code path
-  // (model-produced valueScore + freshly-computed signalScore), so the
-  // blend is straightforward. Helper handles the null fallbacks for
-  // partial-update paths.
-  const finalScore =
-    computeFinalScore(safe.valueScore, signalScore) ?? signalScore;
   logPhase(videoId, 'signals ✓ computed', { signalScore, finalScore, signalScores });
   return {
     success: true,
