@@ -5,7 +5,7 @@ import {
   regenerateSummary,
   regenerateVideoSignals,
 } from '#/data/server-functions/videos';
-import { MATCH_TIER_LABEL, type MatchTier } from '#/lib/services/embeddings';
+import { MATCH_TIER_LABEL, type MatchTier } from '#/lib/match-tier';
 import { PendingSummary } from './PendingSummary';
 
 const VERDICT_META: Record<

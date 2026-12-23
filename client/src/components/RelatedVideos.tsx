@@ -8,12 +8,12 @@ import {
 import {
   DIGEST_MAX_VIDEOS,
   DIGEST_MIN_VIDEOS,
-} from '#/lib/services/digest';
+} from '#/lib/services/digest-shared';
 import {
   getMatchTier,
   MATCH_TIER_LABEL,
   type MatchTier,
-} from '#/lib/services/embeddings';
+} from '#/lib/match-tier';
 import { Button } from '#/components/ui/button';
 
 type Props = {

@@ -18,11 +18,8 @@ import {
   type LoadDigestResult,
 } from '#/data/server-functions/digests';
 import type { StrapiDigest } from '#/lib/services/digests';
-import {
-  resolveVideoTitle,
-  type Digest,
-  type DigestSourceVideo,
-} from '#/lib/services/digest';
+import type { Digest } from '#/lib/services/digest';
+import { resolveVideoTitle, type DigestSourceVideo } from '#/lib/services/digest-shared';
 import type { StrapiVideo } from '#/lib/services/videos';
 import { settle } from '#/lib/settle';
 

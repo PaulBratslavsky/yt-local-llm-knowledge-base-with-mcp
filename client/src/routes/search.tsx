@@ -10,7 +10,7 @@ import {
   getMatchTier,
   MATCH_TIER_LABEL,
   type MatchTier,
-} from '#/lib/services/embeddings';
+} from '#/lib/match-tier';
 
 // Moment search — library-wide semantic query against the Tier-2 passage
 // index. Each hit is a ~60s span inside a video; clicking through lands

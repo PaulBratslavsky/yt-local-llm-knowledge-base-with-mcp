@@ -11,11 +11,11 @@ import {
   semanticSearchVideos,
   type SemanticHit,
 } from '#/data/server-functions/videos';
-import { getMatchTier } from '#/lib/services/embeddings';
+import { getMatchTier } from '#/lib/match-tier';
 import {
   DIGEST_MAX_VIDEOS,
   DIGEST_MIN_VIDEOS,
-} from '#/lib/services/digest';
+} from '#/lib/services/digest-shared';
 import type { StrapiVideo } from '#/lib/services/videos';
 
 const FeedSearchSchema = z.object({

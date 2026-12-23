@@ -240,26 +240,9 @@ export type NeighborWithTags = {
 // threshold. That matches how a user reads a ranked list.
 // =============================================================================
 
-export type MatchTier = 'top' | 'strong' | 'good' | 'related';
-
-// Rank-only tier. After hybrid retrieval, the ranking order IS the signal —
-// raw cosine score is not a good proxy for confidence because it's
-// compressed (0.45–0.72 for good matches in nomic-embed-text) and hybrid
-// ranks often differ from cosine ranks. A doc the system ranked #1 after
-// BM25 + dense merge is the top match, even if its raw cosine was 0.47.
-export function getMatchTier(rank: number, _score: number): MatchTier {
-  if (rank === 0) return 'top';
-  if (rank < 3) return 'strong';
-  if (rank < 8) return 'good';
-  return 'related';
-}
-
-export const MATCH_TIER_LABEL: Record<MatchTier, string> = {
-  top: 'Top match',
-  strong: 'Strong match',
-  good: 'Good match',
-  related: 'Related',
-};
+// Match tiers live in lib/match-tier.ts so the UI can import them without
+// pulling this module's Ollama imports into the browser bundle.
+export { getMatchTier, MATCH_TIER_LABEL, type MatchTier } from '#/lib/match-tier';
 
 // =============================================================================
 // Tier 2 — passage-level embeddings for moment search.
