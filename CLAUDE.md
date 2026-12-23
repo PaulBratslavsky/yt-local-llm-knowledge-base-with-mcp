@@ -231,6 +231,11 @@ install, config, tokens, MCP, copying content. Plan and status:
   still rebuilds separately: after editing plugin source, run
   `yarn plugin:build` and restart Strapi — `strapi develop` does not reload
   on a rebuilt plugin `dist/`.
+- **Releasing**: bump `version` in the plugin's `package.json` and add a
+  `CHANGELOG.md` entry; `npm publish` from the plugin folder runs
+  `prepublishOnly` (build, verify, typecheck, tests) first. Then bump
+  `strapi-plugin-yt-kb` in the production app and push it (Strapi Cloud
+  redeploys).
 - **Copying content** between Strapis (keeps documentIds and dates):
   `server/src/plugins/yt-kb/scripts/copy-content.mjs`. `POST
   /api/yt-kb/import/:type` answers 403 unless the destination's plugin
