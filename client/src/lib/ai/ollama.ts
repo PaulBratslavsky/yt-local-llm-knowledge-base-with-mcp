@@ -24,6 +24,7 @@
 // - Errors are classified once, here (`OllamaCallError.kind`), so callers
 //   branch on a kind instead of matching strings.
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Ollama } from 'ollama';
 import { createOllamaChat, type OllamaTextAdapter } from '@tanstack/ai-ollama';
 import { OLLAMA_HOST, OLLAMA_PARALLEL } from '#/lib/env';
@@ -110,6 +111,11 @@ export type OllamaGate = {
 export function createOllamaGate({ limit }: { limit: number }): OllamaGate {
   let running = 0;
   const waiting: Waiter[] = [];
+  // Set while code runs on a slot this gate granted. A call made in that
+  // context — a chat tool embedding its query while the chat stream holds
+  // the slot — runs on the same slot instead of queueing behind it: with one
+  // slot, queueing waited forever and wedged every later call.
+  const holding = new AsyncLocalStorage<true>();
 
   function next(): void {
     while (running < limit && waiting.length > 0) {
@@ -173,28 +179,50 @@ export function createOllamaGate({ limit }: { limit: number }): OllamaGate {
 
   return {
     async run(opts, fn) {
-      await acquire(opts.lane, opts.signal);
+      const reentrant = holding.getStore() === true;
+      if (!reentrant) await acquire(opts.lane, opts.signal);
       const signal = callSignal(opts);
       try {
-        return await fn(signal);
+        return await holding.run(true, () => fn(signal));
       } catch (err) {
         throw toCallError(err, signal, opts);
       } finally {
-        release();
+        if (!reentrant) release();
       }
     },
 
-    stream(opts, make) {
+    stream<T>(
+      opts: OllamaCallOptions,
+      make: (signal: AbortSignal) => AsyncIterable<T> | Promise<AsyncIterable<T>>,
+    ): AsyncIterable<T> {
       return {
         async *[Symbol.asyncIterator]() {
-          await acquire(opts.lane, opts.signal);
+          const reentrant = holding.getStore() === true;
+          if (!reentrant) await acquire(opts.lane, opts.signal);
           const signal = callSignal(opts);
+          let inner: AsyncIterator<T> | undefined;
+          let finished = false;
           try {
-            yield* await make(signal);
+            const iterable = await holding.run(true, () => make(signal));
+            inner = iterable[Symbol.asyncIterator]();
+            // Each step runs in the held context, so whatever the stream
+            // does between chunks (tool calls) is seen as holding the slot.
+            for (;;) {
+              const step = await holding.run(true, () => inner!.next());
+              if (step.done) {
+                finished = true;
+                return;
+              }
+              yield step.value;
+            }
           } catch (err) {
+            finished = true;
             throw toCallError(err, signal, opts);
           } finally {
-            release();
+            // The consumer stopped early: close the inner stream, as yield*
+            // would have.
+            if (!finished) await inner?.return?.().catch(() => undefined);
+            if (!reentrant) release();
           }
         },
       };

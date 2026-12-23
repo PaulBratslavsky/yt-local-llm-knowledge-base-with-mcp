@@ -127,4 +127,30 @@ bumped and pushed, after the owner's go-ahead.
   - Not verified in a browser: the app's `.env` points at the production
     Strapi, and checks stay off production data. Build, typecheck and the
     jsdom component tests cover the moves.
+- Final review (fresh reviewer, Opus, e851e2f..d7c743f). Client 539 pass +
+  2 skip after fixes; lint, tsc, build clean.
+  - Final: fixed CRITICAL deadlock — `/api/ask` holds a gate slot for its
+    whole agent loop and its `search_library` tool embeds through the gate;
+    with one slot that waited forever and wedged every later Ollama call.
+    The gate is now re-entrant (AsyncLocalStorage): a call made inside a
+    held slot runs on it. Tests "a call made inside a held stream runs on
+    its slot" / "a run nested in a run…" RED (deadlocked) → GREEN; the
+    reviewer's repro script now resolves.
+  - Final: fixed (re-graded Minor → Important) every successful save
+    against a 0.1.3 plugin made a rejected full-payload PUT first and
+    logged an error; `putVideo` now remembers rejected fields per process.
+    Test "drops the field from later writes…" (RED was the missing export,
+    not the behaviour — the old code makes 4 PUTs where it expects 3).
+  - Final: minor (deferred): releasing a slot doesn't abort the call's
+    signal, so a consumer that stops a stream early (other than a client
+    disconnect, which aborts request.signal) leaves Ollama generating.
+  - Final: minor (deferred): `mapChunk` / `processChunk` ignore mapPool's
+    signal, so the first failed map window waits for siblings (up to their
+    600 s timeout each) before the failure is reported.
+  - Final: minor (deferred): failure kinds — transcript 5xx and 401/403
+    read as `transcript`, 401/403 on save as `save-failed`, any lookup
+    error as `backend-unreachable`, Ollama 500s (OOM) as `model-output`.
+    Nothing reads `kind` yet; fix before the bulk-add queue pauses on it.
+  - Final: minor (deferred): the 300 s stream timeout covers the whole
+    answer including web-search tool calls, not idle time.
 

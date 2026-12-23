@@ -763,21 +763,33 @@ export async function updateVideoPassagesService(input: {
 // Strapi the app talks to has the release that added it.
 const NEWER_PLUGIN_FIELDS = ['summaryError'] as const;
 
+// Fields this process has seen Strapi reject, so later writes leave them out
+// instead of making a rejected PUT (the whole payload) every time. Cleared
+// by a restart — e.g. after the plugin is upgraded.
+const unsupportedPluginFields = new Set<string>();
+
+/** Tests only: forget which fields Strapi rejected. */
+export function resetPluginFieldSupport(): void {
+  unsupportedPluginFields.clear();
+}
+
+const without = (data: Record<string, unknown>, keys: ReadonlySet<string>) =>
+  Object.fromEntries(Object.entries(data).filter(([key]) => !keys.has(key)));
+
 async function putVideo<T = StrapiVideo>(
   documentId: string,
   data: Record<string, unknown>,
 ) {
   const path = `/api/yt-kb/videos/${seg(documentId)}`;
-  const result = await strapiFetch<T>('PUT', path, { body: { data } });
+  const body = without(data, unsupportedPluginFields);
+  const result = await strapiFetch<T>('PUT', path, { body: { data: body } });
   if (result.ok || result.status !== 400) return result;
   const unknown = NEWER_PLUGIN_FIELDS.filter(
-    (key) => key in data && result.error.includes(`Invalid key ${key}`),
+    (key) => key in body && result.error.includes(`Invalid key ${key}`),
   );
   if (unknown.length === 0) return result;
-  const older = Object.fromEntries(
-    Object.entries(data).filter(([key]) => !(unknown as readonly string[]).includes(key)),
-  );
-  return strapiFetch<T>('PUT', path, { body: { data: older } });
+  for (const key of unknown) unsupportedPluginFields.add(key);
+  return strapiFetch<T>('PUT', path, { body: { data: without(body, unsupportedPluginFields) } });
 }
 
 export async function markSummaryFailedService(

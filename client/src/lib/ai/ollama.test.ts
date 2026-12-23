@@ -235,3 +235,76 @@ describe('collectText', () => {
     expect(classifyOllamaError(err)).toBe('model-missing');
   });
 });
+
+// A chat stream holds its slot for the whole agent loop, tools included. On
+// /api/ask the search_library tool embeds its query through the gate — with
+// one slot, that waited forever for the stream's own slot, and every later
+// Ollama call in the process queued behind it until restart.
+describe('createOllamaGate — re-entrant calls', () => {
+  const within = <T>(p: Promise<T>, ms = 1000) =>
+    Promise.race([p, new Promise<never>((_, rej) => setTimeout(() => rej(new Error('deadlocked')), ms))]);
+
+  it('a call made inside a held stream runs on its slot', async () => {
+    const gate = createOllamaGate({ limit: 1 });
+    async function* chatWithTool() {
+      yield 'first chunk';
+      const vec = await gate.run({ lane: 'interactive', timeoutMs: 1000 }, async () => [1, 2, 3]);
+      yield `tool result ${vec.length}`;
+    }
+    const out: string[] = [];
+    await within(
+      (async () => {
+        for await (const c of gate.stream({ lane: 'interactive', timeoutMs: 5000 }, () => chatWithTool())) out.push(c);
+      })(),
+    );
+    expect(out).toEqual(['first chunk', 'tool result 3']);
+    expect(gate.stats()).toEqual({ running: 0, waiting: 0, limit: 1 });
+  });
+
+  it('a run nested in a run runs on the outer slot', async () => {
+    const gate = createOllamaGate({ limit: 1 });
+    const res = await within(
+      gate.run({ lane: 'background', timeoutMs: 1000 }, () =>
+        gate.run({ lane: 'background', timeoutMs: 1000 }, async () => 'inner'),
+      ),
+    );
+    expect(res).toBe('inner');
+    expect(gate.stats().running).toBe(0);
+  });
+
+  it('a caller outside the held call still waits for a slot', async () => {
+    const gate = createOllamaGate({ limit: 1 });
+    let finish!: () => void;
+    const holder = gate.run({ lane: 'background', timeoutMs: 1000 }, () => new Promise<void>((r) => (finish = r)));
+    await Promise.resolve();
+    let outsiderRan = false;
+    const outsider = gate.run({ lane: 'interactive', timeoutMs: 1000 }, async () => {
+      outsiderRan = true;
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(outsiderRan).toBe(false);
+    expect(gate.stats()).toMatchObject({ running: 1, waiting: 1 });
+    finish();
+    await holder;
+    await outsider;
+    expect(outsiderRan).toBe(true);
+  });
+
+  it('stopping a stream early still closes the inner iterator and frees the slot', async () => {
+    const gate = createOllamaGate({ limit: 1 });
+    let closed = false;
+    async function* inner() {
+      try {
+        yield 1;
+        yield 2;
+      } finally {
+        closed = true;
+      }
+    }
+    for await (const v of gate.stream({ lane: 'interactive', timeoutMs: 1000 }, () => inner())) {
+      if (v === 1) break;
+    }
+    expect(closed).toBe(true);
+    expect(gate.stats().running).toBe(0);
+  });
+});

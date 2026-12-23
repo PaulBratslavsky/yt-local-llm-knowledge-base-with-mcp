@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { markSummaryFailedService, updateVideoSummaryService } from './videos';
+import { markSummaryFailedService, resetPluginFieldSupport, updateVideoSummaryService } from './videos';
 
 // strapi-plugin-yt-kb 0.2.0 stores why generation failed (Video.summaryError).
 // Older plugins reject the unknown key with a 400, so the app retries the
@@ -7,6 +7,7 @@ import { markSummaryFailedService, updateVideoSummaryService } from './videos';
 const fetchMock = vi.fn();
 
 beforeEach(() => {
+  resetPluginFieldSupport();
   fetchMock.mockReset();
   vi.stubGlobal('fetch', fetchMock);
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -51,5 +52,20 @@ describe('updateVideoSummaryService', () => {
     fetchMock.mockResolvedValue(json(200, { data: { documentId: 'd1' } }));
     await updateVideoSummaryService({ documentId: 'd1' } as never);
     expect(sent(0)).toMatchObject({ summaryStatus: 'generated', summaryError: null });
+  });
+});
+
+describe('against a plugin without summaryError', () => {
+  // updateVideoSummaryService always sends summaryError: null, so without
+  // memory every save against an older plugin made a rejected PUT first —
+  // the whole summary payload twice, and an error in the log each time.
+  it('drops the field from later writes once Strapi has rejected it', async () => {
+    fetchMock
+      .mockResolvedValueOnce(invalidKey('summaryError'))
+      .mockResolvedValue(json(200, { data: { documentId: 'd1' } }));
+    await updateVideoSummaryService({ documentId: 'd1' } as never);
+    await updateVideoSummaryService({ documentId: 'd2' } as never);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(sent(2)).not.toHaveProperty('summaryError');
   });
 });
