@@ -418,7 +418,11 @@ export async function listAllVideosForEmbeddingService(
   const pageSize = include.includes('passageEmbeddings') ? 20 : 100;
   const all: StrapiVideo[] = [];
   const fields = [...CORPUS_BASE_FIELDS, ...include];
-  for (let page = 1; page <= 50; page += 1) {
+  // Every page Strapi reports. There used to be a 50-page stop (1,000
+  // videos at 20 a page), past which the rest of the library was silently
+  // left out. The loop ends on the server's pageCount; a page that carries
+  // none counts as the last.
+  for (let page = 1; ; page += 1) {
     const result = await strapiFetch<StrapiVideo[]>('GET', '/api/yt-kb/videos', {
       query: {
         fields,

@@ -99,3 +99,32 @@ describe('listAllVideosForEmbeddingService — remote-host page cost', () => {
     }
   });
 });
+
+describe('listAllVideosForEmbeddingService — paging', () => {
+  function page(n: number, pageCount: number): Response {
+    return new Response(
+      JSON.stringify({
+        data: [{ documentId: `doc-${n}`, youtubeVideoId: `vid-${n}` }],
+        meta: { pagination: { page: n, pageCount, pageSize: 20, total: pageCount } },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }
+
+  // It used to stop after 50 pages (1,000 videos at 20 a page) and return
+  // what it had as if it were the whole library, so older videos dropped out
+  // of search and the coverage panels reported totals over a partial library.
+  it('reads every page, past the old 50-page stop', async () => {
+    const pageCount = 53;
+    fetchMock.mockImplementation(async (url: string) => {
+      const n = Number(/pagination\[page\]=(\d+)/.exec(decodeURIComponent(String(url)))?.[1]);
+      return page(n, pageCount);
+    });
+
+    const { videos, error } = await listAllVideosForEmbeddingService(['passageEmbeddings']);
+
+    expect(error).toBeUndefined();
+    expect(videos).toHaveLength(pageCount);
+    expect(fetchMock).toHaveBeenCalledTimes(pageCount);
+  });
+});
