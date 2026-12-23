@@ -81,7 +81,7 @@ describe('persistSummaryDraft when the save fails', () => {
     // The transcript and AI paths already did this. Without it the row
     // stays 'pending', the in-memory failure record expires after five
     // minutes, and the learn page polls a permanently-pending row.
-    expect(services.markSummaryFailedService).toHaveBeenCalledWith('doc-1');
+    expect(services.markSummaryFailedService).toHaveBeenCalledWith('doc-1', 'Backend unreachable');
   });
 
   it('reports when marking failed also fails, rather than swallowing it', async () => {

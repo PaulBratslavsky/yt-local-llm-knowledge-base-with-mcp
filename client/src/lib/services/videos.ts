@@ -718,19 +718,12 @@ export async function updateVideoSummaryService(
   { success: true; video: StrapiVideo } | { success: false; error: string; status: number }
 > {
   const { documentId, ...rest } = input;
-  const result = await strapiFetch<StrapiVideo>(
-    'PUT',
-    `/api/yt-kb/videos/${seg(documentId)}`,
-    {
-      body: {
-        data: {
-          ...rest,
-          summaryStatus: 'generated' as SummaryStatus,
-          summaryGeneratedAt: new Date().toISOString(),
-        },
-      },
-    },
-  );
+  const result = await putVideo(documentId, {
+    ...rest,
+    summaryStatus: 'generated' as SummaryStatus,
+    summaryError: null,
+    summaryGeneratedAt: new Date().toISOString(),
+  });
   if (!result.ok) return { success: false, error: result.error, status: result.status };
   return { success: true, video: result.data };
 }
@@ -781,11 +774,37 @@ export async function updateVideoPassagesService(input: {
  *  Returns the result rather than swallowing it: when Strapi is the thing
  *  that's down, this write fails too and the row is genuinely stuck in
  *  `pending`. The caller needs to be able to say so. */
+// Fields strapi-plugin-yt-kb added after 0.1.x. A plugin that lacks one
+// answers a write carrying it with 400 "Invalid key <name>"; the write is
+// then retried without the newer fields, so the app keeps working against
+// a Strapi that hasn't been upgraded yet. Drop a key from here once every
+// Strapi the app talks to has the release that added it.
+const NEWER_PLUGIN_FIELDS = ['summaryError'] as const;
+
+async function putVideo<T = StrapiVideo>(
+  documentId: string,
+  data: Record<string, unknown>,
+) {
+  const path = `/api/yt-kb/videos/${seg(documentId)}`;
+  const result = await strapiFetch<T>('PUT', path, { body: { data } });
+  if (result.ok || result.status !== 400) return result;
+  const unknown = NEWER_PLUGIN_FIELDS.filter(
+    (key) => key in data && result.error.includes(`Invalid key ${key}`),
+  );
+  if (unknown.length === 0) return result;
+  const older = Object.fromEntries(
+    Object.entries(data).filter(([key]) => !(unknown as readonly string[]).includes(key)),
+  );
+  return strapiFetch<T>('PUT', path, { body: { data: older } });
+}
+
 export async function markSummaryFailedService(
   documentId: string,
+  reason?: string,
 ): Promise<{ success: true } | { success: false; error: string }> {
-  const result = await strapiFetch('PUT', `/api/yt-kb/videos/${seg(documentId)}`, {
-    body: { data: { summaryStatus: 'failed' } },
+  const result = await putVideo(documentId, {
+    summaryStatus: 'failed',
+    ...(reason ? { summaryError: reason } : {}),
   });
   if (!result.ok) {
     return { success: false, error: friendlyBackendError(result.status, result.error) };

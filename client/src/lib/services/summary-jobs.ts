@@ -18,7 +18,7 @@ import { fetchVideoByVideoIdService, markSummaryFailedService } from './videos';
 export async function markVideoFailedHook(videoId: string): Promise<void> {
   try {
     const row = await fetchVideoByVideoIdService(videoId);
-    if (row) await markSummaryFailedService(row.documentId);
+    if (row) await markSummaryFailedService(row.documentId, 'Generation crashed — see the app log.');
   } catch (err) {
     console.error('[generation] mark-failed itself failed', { videoId, err });
   }

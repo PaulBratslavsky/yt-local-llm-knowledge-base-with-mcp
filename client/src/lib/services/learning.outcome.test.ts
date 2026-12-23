@@ -68,7 +68,8 @@ describe('generateVideoSummary failure kinds', () => {
     });
     const res = await generateVideoSummary('abc123');
     expect(res).toMatchObject({ success: false, kind: 'transcript', transcriptReason: 'no_captions' });
-    expect(services.markSummaryFailedService).toHaveBeenCalled();
+    // The reason goes on the row too, so it outlives the app's in-memory record.
+    expect(services.markSummaryFailedService).toHaveBeenCalledWith(video.documentId, res.success ? '' : res.error);
   });
 
   it('Ollama down → ollama-unreachable', async () => {
@@ -77,6 +78,7 @@ describe('generateVideoSummary failure kinds', () => {
     });
     const res = await generateVideoSummary('abc123', { mode: 'single' });
     expect(res).toMatchObject({ success: false, kind: 'ollama-unreachable' });
+    expect(services.markSummaryFailedService).toHaveBeenCalledWith(video.documentId, res.success ? '' : res.error);
   });
 
   it('model missing → model-missing', async () => {

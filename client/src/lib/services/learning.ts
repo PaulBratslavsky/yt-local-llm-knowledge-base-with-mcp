@@ -1159,7 +1159,7 @@ export async function persistSummaryDraft(
     // not, so a failed save left the row `pending` forever. runInBackground
     // treats { success: false } as "the run handled its own persistence",
     // so onTerminalThrow never fires here either.
-    const marked = await markSummaryFailedService(video.documentId);
+    const marked = await markSummaryFailedService(video.documentId, updated.error);
     if (!marked.success) {
       // Both writes failed, which usually means Strapi is down. The row is
       // still claiming to be working, and nothing else will correct it.
@@ -1270,7 +1270,7 @@ export async function generateVideoSummary(
   const resolved = await resolveGenerationInputs(videoId, options);
   if (resolved.kind === 'error') {
     if (resolved.video) {
-      const marked = await markSummaryFailedService(resolved.video.documentId);
+      const marked = await markSummaryFailedService(resolved.video.documentId, resolved.failure.error);
       if (!marked.success) {
         logPhase(videoId, '✗ row may be stuck pending — mark-failed also failed', {
           error: marked.error,
@@ -1292,7 +1292,7 @@ export async function generateVideoSummary(
   setGenerationStep(videoId, 'ai');
   const draft = await buildSummaryDraft(resolved.inputs, options.mode ?? 'auto');
   if (!draft.success) {
-    const marked = await markSummaryFailedService(video.documentId);
+    const marked = await markSummaryFailedService(video.documentId, draft.error);
     if (!marked.success) {
       logPhase(videoId, '✗ row may be stuck pending — mark-failed also failed', {
         error: marked.error,
