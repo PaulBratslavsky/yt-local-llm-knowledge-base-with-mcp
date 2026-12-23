@@ -28,6 +28,7 @@ All run from the **repo root** unless noted.
 | `yarn client` | Client only (assumes Strapi is up). |
 | `yarn seed` | Imports `server/seed-data/seed.tar.gz`. **Run before starting Strapi** — needs exclusive write to SQLite. |
 | `yarn export` | Exports current Strapi DB to `server/seed-data/seed.tar.gz`. |
+| `yarn lint` | ESLint on `client/src`, rules of hooks only (`client/eslint.config.mjs`). Also a CI step. |
 | `yarn test` | Full vitest suite via `client/`, 436 tests: 434 pass, 2 skip (Strapi + Ollama down). Also runs as CI's `Test` step. |
 | `yarn site` | Astro dev server on **4330** (not 4321 — another project on this machine holds it). Needs Strapi up. |
 | `yarn site:build` | Static build + output guard. Fails loudly if Strapi is unreachable or returns nothing. |
@@ -123,7 +124,7 @@ imports inside `.astro` files, but not a `.ts` file importing one, and the
 component tests do exactly that. `astro check` would cover it but its
 integration does not support Astro 6 yet.
 
-There is no lint command — TypeScript and tests are the only static gates. The server has its own `tsconfig.json` and is built by Strapi when it boots; it excludes `src/plugins/`. The plugin is typechecked by `test:ts:back`, built by `yarn plugin:build` and checked by `yarn --cwd server/src/plugins/yt-kb verify` (`strapi-plugin verify`); CI runs all three, then its tests.
+`yarn lint` (the client's `eslint.config.mjs`, also a CI step) is a narrow gate, not a style linter: it enforces React's rules of hooks, which tsc and the tests miss — a hook after an early return crashed `/feed` when it flipped between the Strapi-down panel and results. Otherwise TypeScript and tests are the static gates. The server has its own `tsconfig.json` and is built by Strapi when it boots; it excludes `src/plugins/`. The plugin is typechecked by `test:ts:back`, built by `yarn plugin:build` and checked by `yarn --cwd server/src/plugins/yt-kb verify` (`strapi-plugin verify`); CI runs all three, then its tests.
 
 ## Architecture (the parts that span files)
 

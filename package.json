@@ -28,7 +28,8 @@
     "site:deploy": "yarn --cwd ./site deploy",
     "setup:site": "cd site && yarn && node ../copy-env.mjs ./",
     "site:publish": "./publish-site.sh",
-    "site:publish:draft": "./publish-site.sh --draft"
+    "site:publish:draft": "./publish-site.sh --draft",
+    "lint": "yarn --cwd client lint"
   },
   "dependencies": {
     "concurrently": "^8.2.2",

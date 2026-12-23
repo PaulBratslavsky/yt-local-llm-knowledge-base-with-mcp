@@ -44,6 +44,12 @@ jobs:
         run: npx tsc --noEmit
         working-directory: client
 
+      # A narrow lint gate (client/eslint.config.mjs): React's rules of hooks,
+      # which neither tsc nor the tests catch.
+      - name: Lint client
+        run: yarn lint
+        working-directory: client
+
       # server/tsconfig.json excludes src/plugins/, so this covers the host
       # app only. The plugin has its own steps below.
       - name: Typecheck server

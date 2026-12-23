@@ -128,15 +128,17 @@ export const Route = createFileRoute('/feed')({
   head: () => ({ meta: [{ title: 'Feed · YT Knowledge Base' }] }),
 });
 
+type FeedResultsData = KeywordResultShape | SemanticResultShape;
+
 function FeedPage() {
   const loaderData = Route.useLoaderData();
-  const search = Route.useSearch();
-  const navigate = useNavigate();
 
-  // Backend dead → render the error panel and bail out before any
-  // derived state reads `loaderData.result` / `loaderData.hits`. Keep
-  // the page header so the user sees where they are; everything below
-  // gets replaced by the panel.
+  // Backend dead → render the error panel instead of the results. The
+  // branch lives in this wrapper, which calls no hooks after it, so
+  // FeedResults' hooks run in the same order on every render (rules of
+  // hooks): Retry, or Strapi dying while cards poll, flips between the two
+  // without React throwing. Keep the page header so the user sees where
+  // they are; everything below gets replaced by the panel.
   if (loaderData.kind === 'backend-error') {
     return (
       <main className="px-6 pb-28 pt-10 sm:px-10 sm:pt-14 lg:px-14">
@@ -150,6 +152,13 @@ function FeedPage() {
       </main>
     );
   }
+
+  return <FeedResults loaderData={loaderData} />;
+}
+
+function FeedResults({ loaderData }: { loaderData: FeedResultsData }) {
+  const search = Route.useSearch();
+  const navigate = useNavigate();
 
   // Normalize both shapes (keyword paginated, semantic ranked) into a common
   // list. Keyword mode is paginated server-side via Strapi; semantic mode
