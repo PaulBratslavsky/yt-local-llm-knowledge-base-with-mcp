@@ -483,6 +483,29 @@ describe('makeSectionContextualizer', () => {
     expect(indexed).not.toContain('ALPHA-HEAD');
   });
 
+  // A section BM25 could not place has no timecode. With none placed there
+  // is no way to know which section a chunk belongs to; prepending section 0
+  // to every chunk (the old fallback) put its words in every chunk, which
+  // pushed them under the minimum query IDF and made them unsearchable.
+  it('adds no context when no section has a timecode', () => {
+    const ctx = makeSectionContextualizer([
+      { timeSec: null, heading: 'ALPHA-HEAD', body: 'alpha-body' },
+      { heading: 'BETA-HEAD', body: 'beta-body' },
+    ]);
+    const chunk = { id: 0, text: 'hello', startWord: 0, timeSec: 30 };
+    expect(ctx(chunk)).toBe('hello');
+  });
+
+  it('skips sections without a timecode when picking the nearest one', () => {
+    const ctx = makeSectionContextualizer([
+      { timeSec: 0, heading: 'ALPHA-HEAD', body: 'alpha-body' },
+      { timeSec: null, heading: 'BETA-HEAD', body: 'beta-body' },
+    ]);
+    const indexed = ctx({ id: 0, text: 'x', startWord: 0, timeSec: 150 });
+    expect(indexed).toContain('ALPHA-HEAD');
+    expect(indexed).not.toContain('BETA-HEAD');
+  });
+
   it('falls back to plain chunk text when sections array is empty', () => {
     const ctx = makeSectionContextualizer([]);
     const chunk = { id: 0, text: 'hello', startWord: 0, timeSec: 0 };

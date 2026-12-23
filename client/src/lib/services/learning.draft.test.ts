@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { prepareSegmentedTranscript, storedIndexStatus } from './transcript';
+import { prepareSegmentedTranscript, searchBM25, storedIndexStatus } from './transcript';
+import { videoIndexStatus } from './transcript-index';
+import {
+  SECTION_ZERO_ONLY_WORD,
+  TOPIC_SECONDS,
+  topicDurationSec,
+  topicSections,
+  topicSegments,
+} from './__fixtures__/ten-topics';
 import type { TimedTextSegment } from './transcript';
 
 // learning.ts is the largest module in the app and had no tests, because
@@ -186,5 +194,46 @@ describe('buildSummaryDraft', () => {
     const res = await buildSummaryDraft(makeInputs(), 'auto', { summarize: failing });
 
     expect(res).toEqual({ success: false, error: 'Ollama unreachable' });
+  });
+});
+
+// The stored index attaches each chunk's grounded section (Contextual
+// Retrieval). Sections used to go in with timeSec 0, so every chunk got
+// section 0 and that section's own words — in every chunk — fell under
+// BM25's minimum query IDF: unsearchable.
+describe('buildSummaryDraft — section context', () => {
+  function tenTopicInputs(): GenerationInputs {
+    const inputs = makeInputs();
+    const prepared = prepareSegmentedTranscript(topicSegments);
+    const transcript = {
+      ...inputs.cleaned,
+      transcript: prepared.cleanedText,
+      segments: topicSegments,
+      durationSec: topicDurationSec,
+      prepared,
+    } as unknown as GenerationInputs['cleaned'];
+    return { ...inputs, raw: { ...transcript, prepared: null } as GenerationInputs['raw'], cleaned: transcript, prepared };
+  }
+  const tenTopicSummary = { ...summary, sections: topicSections };
+
+  it('grounds every section and keeps the first section\'s own words searchable there', async () => {
+    const res = await buildSummaryDraft(tenTopicInputs(), 'auto', {
+      summarize: async () => ({ success: true as const, data: tenTopicSummary }),
+    });
+    if (!res.success) throw new Error('expected success');
+
+    expect(res.data.finalSections.every((s) => s.timeSec !== undefined)).toBe(true);
+    const hits = searchBM25(res.data.transcriptSegments.bm25, SECTION_ZERO_ONLY_WORD, 5);
+    expect(hits.length).toBeGreaterThan(0);
+    for (const hit of hits) expect(hit.timeSec).toBeLessThan(TOPIC_SECONDS);
+  });
+
+  it('stamps the section context, so /settings does not report a fresh index stale', async () => {
+    const res = await buildSummaryDraft(tenTopicInputs(), 'auto', {
+      summarize: async () => ({ success: true as const, data: tenTopicSummary }),
+    });
+    if (!res.success) throw new Error('expected success');
+    const row = { sections: res.data.finalSections, transcriptSegments: res.data.transcriptSegments };
+    expect(videoIndexStatus(row as unknown as Parameters<typeof videoIndexStatus>[0])).toBe('current');
   });
 });

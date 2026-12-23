@@ -21,8 +21,6 @@ import {
   estimateTokens,
   findEvidenceForQuote,
   loadStoredIndex,
-  makeSectionContextualizer,
-  makeStoredIndex,
   prepareSegmentedTranscript,
   searchBM25,
   type PreparedTranscript,
@@ -31,6 +29,7 @@ import {
   type TranscriptChunk,
 } from '#/lib/services/transcript';
 import { getChatEvidenceForVideo } from '#/lib/services/chat-retrieval';
+import { buildContextualStoredIndex } from '#/lib/services/transcript-index';
 import {
   setStep as setGenerationStep,
   type GenerationStep,
@@ -1001,53 +1000,20 @@ export async function buildSummaryDraft(
   // index-build below.
   const safe = sanitizeSummary(videoId, summary.data);
 
-  // Build BM25 index from retrieval-sized chunks of the cleaned transcript.
-  // Contextual Retrieval: each chunk is tokenized together with its nearest
-  // summary section (heading + body snippet) so paraphrase-style queries
-  // can match via the AI-generated anchor even when the raw transcript
-  // doesn't contain the exact word. The stored chunks keep only the
-  // original transcript text — display/prompt stays unchanged.
+  // Retrieval-sized chunks of the cleaned transcript. Prefer the
+  // segment-aware `prepared` input so chunks get real caption timestamps
+  // (exact seek targets in chat). Fall back to the cleaned string (with
+  // linear-interp wpm math) when segments are missing.
   const indexStart = performance.now();
-  // Prefer the segment-aware `prepared` input so chunks get real caption
-  // timestamps (exact seek targets in chat). Fall back to the cleaned
-  // string (with linear-interp wpm math) when segments are missing.
   const retrievalChunks = chunkForRetrieval(
     prepared ?? cleaned,
     cleanedTranscript.durationSec,
   );
-  // Section timestamps are recovered deterministically AFTER the BM25
-  // index is built (see sectionGroundings below), so at this point the
-  // sections have no timeSec to anchor on. We let the contextualizer
-  // associate every section with timeSec=0; it still helps retrieval
-  // by prepending heading/body text as context, just without the
-  // timestamp-based nearest-section pick. This is fine — the contextual
-  // text is what matters for BM25 scoring of chunks.
-  const contextualize = makeSectionContextualizer(
-    safe.sections.map((s) => ({
-      timeSec: 0,
-      heading: s.heading,
-      body: s.body,
-    })),
-  );
-  const bm25 = buildBM25Index(retrievalChunks, contextualize);
-  // Cache the raw caption segments + duration alongside the BM25 index so
-  // subsequent regenerations skip the youtubei.js fetch. The size bump is
-  // ~10-30KB for a typical video — trivial next to the rest of the row.
-  const transcriptSegments: StoredTranscriptIndex = makeStoredIndex(bm25, {
-    rawSegments: cleanedTranscript.segments ?? undefined,
-    durationSec: cleanedTranscript.durationSec,
-  });
-  logPhase(videoId, 'bm25 ✓ index built (contextual)', {
-    chunks: retrievalChunks.length,
-    terms: Object.keys(bm25.idf).length,
-    anchoringSections: safe.sections.length,
-    durationSec: cleanedTranscript.durationSec,
-    lastChunkTimeSec:
-      retrievalChunks.length > 0
-        ? retrievalChunks[retrievalChunks.length - 1].timeSec
-        : null,
-    took: ms(indexStart),
-  });
+  // Sections are grounded against the transcript alone: a contextual index
+  // would already carry the sections being placed and bias the search
+  // toward wherever they had been attached. The stored index is built
+  // after grounding, below, from the grounded sections.
+  const groundingIndex = buildBM25Index(retrievalChunks);
 
   // -------------------------------------------------------------------------
   // Deterministic section timecode recovery (the Le Borgne pattern).
@@ -1073,7 +1039,7 @@ export async function buildSummaryDraft(
 
   const finalSections = safe.sections.map((s) => {
     const query = `${s.heading}. ${s.body}`;
-    const evidence = findEvidenceForQuote(query, bm25, 1.0);
+    const evidence = findEvidenceForQuote(query, groundingIndex, 1.0);
     sectionGroundings.push({
       heading: s.heading.slice(0, 60),
       timeSec: evidence?.timeSec ?? null,
@@ -1092,6 +1058,29 @@ export async function buildSummaryDraft(
     grounded: sectionGroundings.filter((g) => g.timeSec !== null).length,
     ungrounded: sectionGroundings.filter((g) => g.timeSec === null).length,
     groundings: sectionGroundings,
+  });
+
+  // The stored index: Contextual Retrieval. Each chunk is tokenized with the
+  // grounded section covering it (heading + body snippet), so a
+  // paraphrase-style query can match through the summary's wording even when
+  // the transcript doesn't use the word. Stored chunks keep only the
+  // original transcript text — display and prompts are unchanged. Raw
+  // caption segments and duration are cached on it so a regeneration skips
+  // the YouTube fetch (~10-30KB per video).
+  const transcriptSegments = buildContextualStoredIndex(retrievalChunks, finalSections, {
+    rawSegments: cleanedTranscript.segments ?? undefined,
+    durationSec: cleanedTranscript.durationSec,
+  });
+  logPhase(videoId, 'bm25 ✓ index built (contextual)', {
+    chunks: retrievalChunks.length,
+    terms: Object.keys(transcriptSegments.bm25.idf).length,
+    anchoringSections: finalSections.filter((s) => s.timeSec !== undefined).length,
+    durationSec: cleanedTranscript.durationSec,
+    lastChunkTimeSec:
+      retrievalChunks.length > 0
+        ? retrievalChunks[retrievalChunks.length - 1].timeSec
+        : null,
+    took: ms(indexStart),
   });
 
   // Programmatic content-quality signals — deterministic, no LLM, runs

@@ -179,6 +179,12 @@ today's queries against yesterday's arithmetic. `/settings` reports
 current/stale/missing and rebuilds from the caption segments cached on the
 index itself — no Ollama, no YouTube (~6s for 171 videos).
 
+The app's own index also records how sections were attached to chunks —
+`SECTION_CONTEXT_VERSION` in `client/src/lib/services/transcript-index.ts`,
+which generation and the `/settings` rebuild both build through
+(`buildContextualStoredIndex`). It is app-only (the plugin ignores it), so
+bumping it needs no plugin release; a mismatch reports the row stale.
+
 **Bump `TOKENIZER_VERSION` when changing `tokenize`, and the chunk
 constants when changing the chunker.** Same protocol as `EMBEDDING_VERSION`,
 and the same failure mode if you skip it: stale artifacts silently keep
